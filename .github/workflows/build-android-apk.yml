@@ -41,6 +41,7 @@ jobs:
 
       - name: Generate clean Capacitor 7 Android project
         run: |
+          rm -f capacitor.config.ts
           rm -rf android
           npx cap add android
           npx cap sync android
