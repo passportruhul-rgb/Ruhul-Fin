@@ -1,0 +1,535 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  Account,
+  AppSettings,
+  Category,
+  FinanceDatabase,
+  Investment,
+  Loan,
+  Transaction,
+} from '../types/finance';
+import { createDefaultAccounts, createDefaultCategories, SCHEMA_VERSION } from '../db/seed';
+import { db, handleFirestoreError, OperationType } from './config';
+
+function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
+export interface UserProfileRecord {
+  uid: string;
+  username: string;
+  email: string;
+}
+
+export async function ensureUserProfile(
+  uid: string,
+  username: string,
+  email: string
+): Promise<UserProfileRecord> {
+  const profilePath = `users/${uid}`;
+  const ref = doc(db, 'users', uid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const data = snap.data();
+      return {
+        uid,
+        username: String(data.username || username || email.split('@')[0]),
+        email: String(data.email || email),
+      };
+    }
+    const cleanName = (username || email.split('@')[0] || 'User').trim().slice(0, 60);
+    const safeName = cleanName.length >= 2 ? cleanName : 'User';
+    await setDoc(ref, {
+      uid,
+      username: safeName,
+      email: email.trim().slice(0, 160),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { uid, username: safeName, email };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, profilePath);
+  }
+}
+
+export async function loadUserDatabase(
+  uid: string,
+  defaultTheme: 'light' | 'dark' = 'light'
+): Promise<FinanceDatabase> {
+  const basePath = `users/${uid}`;
+  try {
+    const [settingsSnap, accountsSnap, categoriesSnap, transactionsSnap, loansSnap, investmentsSnap] =
+      await Promise.all([
+        getDoc(doc(db, 'users', uid, 'settings', 'preferences')),
+        getDocs(query(collection(db, 'users', uid, 'accounts'), where('ownerId', '==', uid), limit(100))),
+        getDocs(query(collection(db, 'users', uid, 'categories'), where('ownerId', '==', uid), limit(150))),
+        getDocs(query(collection(db, 'users', uid, 'transactions'), where('ownerId', '==', uid), limit(500))),
+        getDocs(query(collection(db, 'users', uid, 'loans'), where('ownerId', '==', uid), limit(100))),
+        getDocs(query(collection(db, 'users', uid, 'investments'), where('ownerId', '==', uid), limit(100))),
+      ]);
+
+    const settings: AppSettings = settingsSnap.exists()
+      ? {
+          language: settingsSnap.data().language === 'bn' ? 'bn' : 'en',
+          theme: settingsSnap.data().theme === 'dark' ? 'dark' : 'light',
+          currencyDisplay: settingsSnap.data().currencyDisplay === 'symbol' ? 'symbol' : 'code',
+          defaultCurrency: settingsSnap.data().defaultCurrency === 'BDT' ? 'BDT' : 'SAR',
+        }
+      : {
+          language: 'en',
+          theme: defaultTheme,
+          currencyDisplay: 'code',
+          defaultCurrency: 'SAR',
+        };
+
+    const accounts: Account[] = accountsSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: String(data.name),
+        currency: data.currency === 'BDT' ? 'BDT' : 'SAR',
+        type: data.type === 'wallet' || data.type === 'cash' ? data.type : 'bank',
+        openingBalance: Number(data.openingBalance) || 0,
+        notes: typeof data.notes === 'string' ? data.notes : undefined,
+        createdAt: String(data.createdAt || new Date().toISOString()),
+      };
+    });
+
+    const categories: Category[] = categoriesSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: String(data.name),
+        type: data.type === 'income' ? 'income' : 'expense',
+        isDefault: Boolean(data.isDefault),
+      };
+    });
+
+    // Provision default accounts and categories on a brand-new account once
+    if (accounts.length === 0 && categories.length === 0 && !settingsSnap.exists()) {
+      const defaultAccs = createDefaultAccounts();
+      const defaultCats = createDefaultCategories();
+      const batch = writeBatch(db);
+
+      batch.set(doc(db, 'users', uid, 'settings', 'preferences'), {
+        ownerId: uid,
+        language: settings.language,
+        theme: settings.theme,
+        currencyDisplay: settings.currencyDisplay,
+        defaultCurrency: settings.defaultCurrency,
+        updatedAt: serverTimestamp(),
+      });
+
+      for (const acc of defaultAccs) {
+        batch.set(
+          doc(db, 'users', uid, 'accounts', acc.id),
+          stripUndefined({
+            ownerId: uid,
+            name: acc.name.slice(0, 80),
+            currency: acc.currency,
+            type: acc.type,
+            openingBalance: acc.openingBalance,
+            notes: acc.notes?.slice(0, 300),
+            createdAt: acc.createdAt,
+          })
+        );
+      }
+
+      for (const cat of defaultCats) {
+        batch.set(
+          doc(db, 'users', uid, 'categories', cat.id),
+          stripUndefined({
+            ownerId: uid,
+            name: cat.name.slice(0, 80),
+            type: cat.type,
+            isDefault: Boolean(cat.isDefault),
+          })
+        );
+      }
+
+      await batch.commit();
+      return {
+        schemaVersion: SCHEMA_VERSION,
+        lastUpdatedAt: new Date().toISOString(),
+        accounts: defaultAccs,
+        categories: defaultCats,
+        transactions: [],
+        loans: [],
+        investments: [],
+        settings,
+      };
+    }
+
+    const transactions: Transaction[] = transactionsSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        type: data.type === 'income' || data.type === 'transfer' ? data.type : 'expense',
+        date: String(data.date),
+        currency: data.currency === 'BDT' ? 'BDT' : 'SAR',
+        accountId: String(data.accountId),
+        toAccountId: typeof data.toAccountId === 'string' ? data.toAccountId : undefined,
+        categoryId: typeof data.categoryId === 'string' ? data.categoryId : undefined,
+        amount: Number(data.amount) || 0,
+        description: String(data.description),
+        notes: typeof data.notes === 'string' ? data.notes : undefined,
+        createdAt: String(data.createdAt || new Date().toISOString()),
+        updatedAt: String(data.updatedAt || new Date().toISOString()),
+      };
+    });
+
+    const loans: Loan[] = loansSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        counterparty: String(data.counterparty),
+        direction: data.direction === 'taken' ? 'taken' : 'given',
+        currency: data.currency === 'BDT' ? 'BDT' : 'SAR',
+        amount: Number(data.amount) || 0,
+        date: String(data.date),
+        dueDate: typeof data.dueDate === 'string' ? data.dueDate : undefined,
+        notes: typeof data.notes === 'string' ? data.notes : undefined,
+        repayments: Array.isArray(data.repayments) ? data.repayments : [],
+        createdAt: String(data.createdAt || new Date().toISOString()),
+        updatedAt: String(data.updatedAt || new Date().toISOString()),
+      };
+    });
+
+    const investments: Investment[] = investmentsSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: String(data.name),
+        organization: String(data.organization || ''),
+        category: String(data.category || 'Other'),
+        currency: data.currency === 'BDT' ? 'BDT' : 'SAR',
+        principalAmount: Number(data.principalAmount) || 0,
+        date: String(data.date),
+        notes: typeof data.notes === 'string' ? data.notes : undefined,
+        entries: Array.isArray(data.entries) ? data.entries : [],
+        createdAt: String(data.createdAt || new Date().toISOString()),
+        updatedAt: String(data.updatedAt || new Date().toISOString()),
+      };
+    });
+
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      lastUpdatedAt: new Date().toISOString(),
+      accounts,
+      categories,
+      transactions,
+      loans,
+      investments,
+      settings,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, basePath);
+  }
+}
+
+export async function saveSettingsToCloud(uid: string, settings: AppSettings): Promise<void> {
+  const path = `users/${uid}/settings/preferences`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'settings', 'preferences'), {
+      ownerId: uid,
+      language: settings.language,
+      theme: settings.theme,
+      currencyDisplay: settings.currencyDisplay,
+      defaultCurrency: settings.defaultCurrency,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveAccountToCloud(uid: string, acc: Account): Promise<void> {
+  const path = `users/${uid}/accounts/${acc.id}`;
+  try {
+    await setDoc(
+      doc(db, 'users', uid, 'accounts', acc.id),
+      stripUndefined({
+        ownerId: uid,
+        name: acc.name.trim().slice(0, 80),
+        currency: acc.currency,
+        type: acc.type,
+        openingBalance: acc.openingBalance,
+        notes: acc.notes?.trim().slice(0, 300),
+        createdAt: acc.createdAt,
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteAccountFromCloud(uid: string, accountId: string): Promise<void> {
+  const path = `users/${uid}/accounts/${accountId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'accounts', accountId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveCategoryToCloud(uid: string, cat: Category): Promise<void> {
+  const path = `users/${uid}/categories/${cat.id}`;
+  try {
+    await setDoc(
+      doc(db, 'users', uid, 'categories', cat.id),
+      stripUndefined({
+        ownerId: uid,
+        name: cat.name.trim().slice(0, 80),
+        type: cat.type,
+        isDefault: Boolean(cat.isDefault),
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCategoryFromCloud(uid: string, categoryId: string): Promise<void> {
+  const path = `users/${uid}/categories/${categoryId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'categories', categoryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveTransactionToCloud(uid: string, tx: Transaction): Promise<void> {
+  const path = `users/${uid}/transactions/${tx.id}`;
+  try {
+    await setDoc(
+      doc(db, 'users', uid, 'transactions', tx.id),
+      stripUndefined({
+        ownerId: uid,
+        type: tx.type,
+        date: tx.date,
+        currency: tx.currency,
+        accountId: tx.accountId,
+        toAccountId: tx.toAccountId,
+        categoryId: tx.categoryId,
+        amount: tx.amount,
+        description: tx.description.trim().slice(0, 160) || 'Transaction',
+        notes: tx.notes?.trim().slice(0, 400),
+        createdAt: tx.createdAt,
+        updatedAt: tx.updatedAt,
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteTransactionFromCloud(uid: string, txId: string): Promise<void> {
+  const path = `users/${uid}/transactions/${txId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'transactions', txId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveLoanToCloud(uid: string, loan: Loan): Promise<void> {
+  const path = `users/${uid}/loans/${loan.id}`;
+  try {
+    await setDoc(
+      doc(db, 'users', uid, 'loans', loan.id),
+      stripUndefined({
+        ownerId: uid,
+        counterparty: loan.counterparty.trim().slice(0, 100),
+        direction: loan.direction,
+        currency: loan.currency,
+        amount: loan.amount,
+        date: loan.date,
+        dueDate: loan.dueDate,
+        notes: loan.notes?.trim().slice(0, 400),
+        repayments: loan.repayments.slice(0, 100),
+        createdAt: loan.createdAt,
+        updatedAt: loan.updatedAt,
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteLoanFromCloud(uid: string, loanId: string): Promise<void> {
+  const path = `users/${uid}/loans/${loanId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'loans', loanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveInvestmentToCloud(uid: string, inv: Investment): Promise<void> {
+  const path = `users/${uid}/investments/${inv.id}`;
+  try {
+    await setDoc(
+      doc(db, 'users', uid, 'investments', inv.id),
+      stripUndefined({
+        ownerId: uid,
+        name: inv.name.trim().slice(0, 100),
+        organization: inv.organization.trim().slice(0, 100),
+        category: inv.category.trim().slice(0, 60),
+        currency: inv.currency,
+        principalAmount: inv.principalAmount,
+        date: inv.date,
+        notes: inv.notes?.trim().slice(0, 400),
+        entries: inv.entries.slice(0, 100),
+        createdAt: inv.createdAt,
+        updatedAt: inv.updatedAt,
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteInvestmentFromCloud(uid: string, invId: string): Promise<void> {
+  const path = `users/${uid}/investments/${invId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'investments', invId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function replaceUserDatabaseInCloud(
+  uid: string,
+  oldDb: FinanceDatabase,
+  nextDb: FinanceDatabase
+): Promise<void> {
+  const basePath = `users/${uid}`;
+  try {
+    // Delete old docs in bounded chunks (Firestore batch max 500 ops)
+    const deletes: Array<ReturnType<typeof doc>> = [];
+    for (const a of oldDb.accounts) deletes.push(doc(db, 'users', uid, 'accounts', a.id));
+    for (const c of oldDb.categories) deletes.push(doc(db, 'users', uid, 'categories', c.id));
+    for (const t of oldDb.transactions) deletes.push(doc(db, 'users', uid, 'transactions', t.id));
+    for (const l of oldDb.loans) deletes.push(doc(db, 'users', uid, 'loans', l.id));
+    for (const i of oldDb.investments) deletes.push(doc(db, 'users', uid, 'investments', i.id));
+
+    for (let i = 0; i < deletes.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const ref of deletes.slice(i, i + 400)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+
+    const writes: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [
+      {
+        ref: doc(db, 'users', uid, 'settings', 'preferences'),
+        data: {
+          ownerId: uid,
+          language: nextDb.settings.language,
+          theme: nextDb.settings.theme,
+          currencyDisplay: nextDb.settings.currencyDisplay,
+          defaultCurrency: nextDb.settings.defaultCurrency,
+          updatedAt: serverTimestamp(),
+        },
+      },
+      ...nextDb.accounts.map((acc) => ({
+        ref: doc(db, 'users', uid, 'accounts', acc.id),
+        data: stripUndefined({
+          ownerId: uid,
+          name: acc.name.trim().slice(0, 80),
+          currency: acc.currency,
+          type: acc.type,
+          openingBalance: acc.openingBalance,
+          notes: acc.notes?.trim().slice(0, 300),
+          createdAt: acc.createdAt,
+        }),
+      })),
+      ...nextDb.categories.map((cat) => ({
+        ref: doc(db, 'users', uid, 'categories', cat.id),
+        data: stripUndefined({
+          ownerId: uid,
+          name: cat.name.trim().slice(0, 80),
+          type: cat.type,
+          isDefault: Boolean(cat.isDefault),
+        }),
+      })),
+      ...nextDb.transactions.map((tx) => ({
+        ref: doc(db, 'users', uid, 'transactions', tx.id),
+        data: stripUndefined({
+          ownerId: uid,
+          type: tx.type,
+          date: tx.date,
+          currency: tx.currency,
+          accountId: tx.accountId,
+          toAccountId: tx.toAccountId,
+          categoryId: tx.categoryId,
+          amount: tx.amount,
+          description: tx.description.trim().slice(0, 160) || 'Transaction',
+          notes: tx.notes?.trim().slice(0, 400),
+          createdAt: tx.createdAt,
+          updatedAt: tx.updatedAt,
+        }),
+      })),
+      ...nextDb.loans.map((loan) => ({
+        ref: doc(db, 'users', uid, 'loans', loan.id),
+        data: stripUndefined({
+          ownerId: uid,
+          counterparty: loan.counterparty.trim().slice(0, 100),
+          direction: loan.direction,
+          currency: loan.currency,
+          amount: loan.amount,
+          date: loan.date,
+          dueDate: loan.dueDate,
+          notes: loan.notes?.trim().slice(0, 400),
+          repayments: loan.repayments.slice(0, 100),
+          createdAt: loan.createdAt,
+          updatedAt: loan.updatedAt,
+        }),
+      })),
+      ...nextDb.investments.map((inv) => ({
+        ref: doc(db, 'users', uid, 'investments', inv.id),
+        data: stripUndefined({
+          ownerId: uid,
+          name: inv.name.trim().slice(0, 100),
+          organization: inv.organization.trim().slice(0, 100),
+          category: inv.category.trim().slice(0, 60),
+          currency: inv.currency,
+          principalAmount: inv.principalAmount,
+          date: inv.date,
+          notes: inv.notes?.trim().slice(0, 400),
+          entries: inv.entries.slice(0, 100),
+          createdAt: inv.createdAt,
+          updatedAt: inv.updatedAt,
+        }),
+      })),
+    ];
+
+    for (let i = 0; i < writes.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const item of writes.slice(i, i + 400)) {
+        batch.set(item.ref, item.data);
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, basePath);
+  }
+}

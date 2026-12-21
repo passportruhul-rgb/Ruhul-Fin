@@ -1,0 +1,6 @@
+{
+  "name": "Ruhul Finance",
+  "description": "A dual-currency (SAR & BDT) personal finance tracker with multiple bank accounts, independent remittance logging, same-currency transfers, loans, investments, reports, and local JSON backup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

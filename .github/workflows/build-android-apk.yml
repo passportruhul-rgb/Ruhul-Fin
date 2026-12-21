@@ -1,0 +1,106 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Prepare Android SDK licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Generate clean Capacitor 7 Android project
+        run: |
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+          if [ -d "android-icons" ]; then
+            for d in android-icons/mipmap-*; do
+              name=$(basename "$d")
+              mkdir -p "android/app/src/main/res/$name"
+              cp -f "$d"/*.png "android/app/src/main/res/$name/"
+            done
+          fi
+          mkdir -p android/app/src/main/res/values
+          cat > android/app/src/main/res/values/ic_launcher_background.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#065f46</color>
+          </resources>
+          EOF
+          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+          chmod +x android/gradlew
+
+      - name: Build release APK
+        working-directory: android
+        run: |
+          rm -f ruhul-release.jks
+          keytool -genkeypair -v \
+            -keystore ruhul-release.jks \
+            -alias ruhulkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass ruhulfinance2026 \
+            -keypass ruhulfinance2026 \
+            -dname "CN=Ruhul Finance, OU=Personal, O=Ruhul Finance, L=Riyadh, C=SA"
+          ./gradlew assembleRelease --no-daemon --stacktrace
+          ls -lh app/build/outputs/apk/release/
+
+      - name: Align, sign, and verify release APK (v1 + v2 + v3)
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED_APK="android/app/build/outputs/apk/release/Ruhul-Finance-aligned.apk"
+          SIGNED_APK="android/app/build/outputs/apk/release/Ruhul-Finance.apk"
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks android/ruhul-release.jks \
+            --ks-key-alias ruhulkey \
+            --ks-pass pass:ruhulfinance2026 \
+            --key-pass pass:ruhulfinance2026 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+          "$BUILD_TOOLS/zipalign" -c 4 "$SIGNED_APK"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$SIGNED_APK"
+          "$BUILD_TOOLS/aapt" dump badging "$SIGNED_APK" | grep -E "package:|sdkVersion:|targetSdkVersion:|application-label:|application-debuggable|launchable-activity:" || true
+          ls -lh "$SIGNED_APK"
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruhul-finance-apk
+          path: android/app/build/outputs/apk/release/Ruhul-Finance.apk

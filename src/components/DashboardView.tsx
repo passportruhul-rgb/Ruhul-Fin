@@ -1,0 +1,496 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  Banknote,
+  ChevronRight,
+  HandCoins,
+  Landmark,
+  TrendingUp,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  Account,
+  Category,
+  CurrencyDisplay,
+  NavTab,
+  Transaction,
+  TransactionType,
+} from '../types/finance';
+import { Translations } from '../i18n/translations';
+import {
+  computeAllAccountBalances,
+  computeCurrencySummary,
+  formatMoney,
+  formatMonthLabel,
+  getCurrentMonthKey,
+} from '../utils/finance';
+import { TransactionRow } from './TransactionRow';
+
+interface DashboardViewProps {
+  accounts: Account[];
+  categories: Category[];
+  transactions: Transaction[];
+  currencyDisplay: CurrencyDisplay;
+  t: Translations;
+  onNavigate: (tab: NavTab) => void;
+  onQuickAdd: (type: TransactionType) => void;
+  onEditTransaction: (tx: Transaction) => void;
+  onDeleteTransaction: (tx: Transaction) => void;
+}
+
+export const DashboardView: React.FC<DashboardViewProps> = ({
+  accounts,
+  categories,
+  transactions,
+  currencyDisplay,
+  t,
+  onNavigate,
+  onQuickAdd,
+  onEditTransaction,
+  onDeleteTransaction,
+}) => {
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+  const currentMonth = getCurrentMonthKey();
+
+  const sarSummary = useMemo(
+    () => computeCurrencySummary('SAR', accounts, transactions, currentMonth),
+    [accounts, transactions, currentMonth]
+  );
+
+  const bdtSummary = useMemo(
+    () => computeCurrencySummary('BDT', accounts, transactions, currentMonth),
+    [accounts, transactions, currentMonth]
+  );
+
+  const accountBalances = useMemo(
+    () => computeAllAccountBalances(accounts, transactions),
+    [accounts, transactions]
+  );
+
+  const sarAccounts = useMemo(
+    () => accounts.filter((a) => a.currency === 'SAR'),
+    [accounts]
+  );
+
+  const bdtAccounts = useMemo(
+    () => accounts.filter((a) => a.currency === 'BDT'),
+    [accounts]
+  );
+
+  const recentTransactions = useMemo(
+    () =>
+      [...transactions]
+        .sort((a, b) => (a.date === b.date ? b.createdAt.localeCompare(a.createdAt) : b.date.localeCompare(a.date)))
+        .slice(0, 7),
+    [transactions]
+  );
+
+  const selectedAccount = selectedAccountId
+    ? accounts.find((a) => a.id === selectedAccountId) ?? null
+    : null;
+
+  const selectedAccountTxs = useMemo(() => {
+    if (!selectedAccount) return [];
+    return transactions
+      .filter((tx) => tx.accountId === selectedAccount.id || tx.toAccountId === selectedAccount.id)
+      .sort((a, b) => (a.date === b.date ? b.createdAt.localeCompare(a.createdAt) : b.date.localeCompare(a.date)));
+  }, [selectedAccount, transactions]);
+
+  const AccountTypeIcon = (type: Account['type']) => {
+    if (type === 'bank') return Landmark;
+    if (type === 'cash') return Banknote;
+    return Wallet;
+  };
+
+  return (
+    <div className="animate-rf-in space-y-6 pb-8">
+      {/* Intro heading */}
+      <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-50 sm:text-3xl">
+            {t.dashboard.greeting}
+          </h1>
+          <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
+            {t.dashboard.subtitle} · {formatMonthLabel(currentMonth)}
+          </p>
+        </div>
+      </div>
+
+      {/* Dual independent currency balance cards (NEVER combined) */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-2" aria-label="Independent currency balances">
+        {/* SAR Card — primary emerald anchor */}
+        <div className="rounded-2xl bg-emerald-800 p-6 text-white shadow-sm dark:bg-emerald-900">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="text-xs font-medium text-emerald-100/90">
+                Saudi Riyal · {t.dashboard.totalBalance}
+              </p>
+              <p className="mt-2 font-mono text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">
+                {formatMoney(sarSummary.balance, 'SAR', currencyDisplay)}
+              </p>
+            </div>
+            <span className="text-xs font-semibold tracking-wide text-emerald-100">
+              SAR
+            </span>
+          </div>
+
+          <div className="mt-6 grid grid-cols-3 gap-3 border-t border-white/15 pt-4">
+            <div>
+              <p className="text-xs text-emerald-100/80">{t.dashboard.totalIncome}</p>
+              <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-white sm:text-base">
+                {formatMoney(sarSummary.income, 'SAR', currencyDisplay)}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-emerald-100/80">{t.dashboard.totalExpenses}</p>
+              <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-emerald-50 sm:text-base">
+                {formatMoney(sarSummary.expenses, 'SAR', currencyDisplay)}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-emerald-100/80">{t.dashboard.totalSavings}</p>
+              <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-emerald-100 sm:text-base">
+                {formatMoney(sarSummary.savings, 'SAR', currencyDisplay)}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* BDT Card — clean light/dark surface */}
+        <div className="rounded-2xl border border-neutral-200 bg-white p-6 text-neutral-900 dark:border-neutral-800 dark:bg-[#121D18] dark:text-neutral-50">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                Bangladeshi Taka · {t.dashboard.totalBalance}
+              </p>
+              <p className="mt-2 font-mono text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">
+                {formatMoney(bdtSummary.balance, 'BDT', currencyDisplay)}
+              </p>
+            </div>
+            <span className="text-xs font-semibold tracking-wide text-emerald-700 dark:text-emerald-400">
+              BDT
+            </span>
+          </div>
+
+          <div className="mt-6 grid grid-cols-3 gap-3 border-t border-neutral-100 pt-4 dark:border-neutral-800">
+            <div>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">{t.dashboard.totalIncome}</p>
+              <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-400 sm:text-base">
+                {formatMoney(bdtSummary.income, 'BDT', currencyDisplay)}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">{t.dashboard.totalExpenses}</p>
+              <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-neutral-800 dark:text-neutral-200 sm:text-base">
+                {formatMoney(bdtSummary.expenses, 'BDT', currencyDisplay)}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">{t.dashboard.totalSavings}</p>
+              <p
+                className={`mt-1 font-mono text-sm font-semibold tabular-nums sm:text-base ${
+                  bdtSummary.savings >= 0
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {formatMoney(bdtSummary.savings, 'BDT', currencyDisplay)}
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Quick Actions */}
+      <section aria-label={t.dashboard.quickActions}>
+        <h2 className="mb-3 text-sm font-semibold text-neutral-700 dark:text-neutral-300">
+          {t.dashboard.quickActions}
+        </h2>
+        <div className="grid grid-cols-5 gap-2 sm:gap-3">
+          {[
+            {
+              key: 'income',
+              label: t.actions.income,
+              icon: ArrowDownLeft,
+              onClick: () => onQuickAdd('income'),
+              accent: 'text-emerald-700 dark:text-emerald-400',
+            },
+            {
+              key: 'expense',
+              label: t.actions.expense,
+              icon: ArrowUpRight,
+              onClick: () => onQuickAdd('expense'),
+              accent: 'text-neutral-800 dark:text-neutral-200',
+            },
+            {
+              key: 'transfer',
+              label: t.actions.transfer,
+              icon: ArrowLeftRight,
+              onClick: () => onQuickAdd('transfer'),
+              accent: 'text-sky-700 dark:text-sky-400',
+            },
+            {
+              key: 'loan',
+              label: t.actions.loan,
+              icon: HandCoins,
+              onClick: () => onNavigate('loans'),
+              accent: 'text-amber-700 dark:text-amber-400',
+            },
+            {
+              key: 'invest',
+              label: t.actions.investment,
+              icon: TrendingUp,
+              onClick: () => onNavigate('investments'),
+              accent: 'text-emerald-800 dark:text-emerald-300',
+            },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={item.onClick}
+                className="flex min-h-[72px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-neutral-200 bg-white px-2 py-3 text-center transition-colors hover:border-emerald-300 hover:bg-emerald-50/40 active:scale-[0.98] dark:border-neutral-800 dark:bg-[#121D18] dark:hover:border-emerald-800 dark:hover:bg-emerald-950/30"
+              >
+                <Icon className={`h-5 w-5 ${item.accent}`} />
+                <span className="whitespace-nowrap text-xs font-medium text-neutral-800 dark:text-neutral-200">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Main 2-column grid on desktop: Accounts & Wallets + Recent Transactions */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        {/* Accounts & Wallets */}
+        <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18] xl:col-span-5">
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
+              {t.dashboard.bankAccounts}
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('settings')}
+              className="whitespace-nowrap text-xs font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300"
+            >
+              {t.dashboard.manageAccounts}
+            </button>
+          </div>
+
+          <div className="space-y-5">
+            {/* SAR Accounts */}
+            <div>
+              <p className="mb-2 text-xs font-semibold text-neutral-500 dark:text-neutral-400">
+                Saudi Riyal (SAR) · {sarAccounts.length}
+              </p>
+              <div className="divide-y divide-neutral-100 dark:divide-neutral-800/80">
+                {sarAccounts.map((acc) => {
+                  const Icon = AccountTypeIcon(acc.type);
+                  const bal = accountBalances[acc.id] ?? 0;
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() => setSelectedAccountId(acc.id)}
+                      className="flex min-h-[54px] w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:bg-neutral-50/80 dark:hover:bg-white/[0.02]"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+                          <Icon className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                            {acc.name}
+                          </p>
+                          <p className="text-xs capitalize text-neutral-500 dark:text-neutral-400">
+                            {acc.type}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <span className="font-mono text-sm font-semibold tabular-nums text-neutral-900 dark:text-neutral-100">
+                          {formatMoney(bal, 'SAR', currencyDisplay)}
+                        </span>
+                        <ChevronRight className="h-4 w-4 text-neutral-400" />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* BDT Accounts */}
+            <div>
+              <p className="mb-2 text-xs font-semibold text-neutral-500 dark:text-neutral-400">
+                Bangladeshi Taka (BDT) · {bdtAccounts.length}
+              </p>
+              <div className="divide-y divide-neutral-100 dark:divide-neutral-800/80">
+                {bdtAccounts.map((acc) => {
+                  const Icon = AccountTypeIcon(acc.type);
+                  const bal = accountBalances[acc.id] ?? 0;
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() => setSelectedAccountId(acc.id)}
+                      className="flex min-h-[54px] w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:bg-neutral-50/80 dark:hover:bg-white/[0.02]"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300">
+                          <Icon className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                            {acc.name}
+                          </p>
+                          <p className="text-xs capitalize text-neutral-500 dark:text-neutral-400">
+                            {acc.type}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <span className="font-mono text-sm font-semibold tabular-nums text-neutral-900 dark:text-neutral-100">
+                          {formatMoney(bal, 'BDT', currencyDisplay)}
+                        </span>
+                        <ChevronRight className="h-4 w-4 text-neutral-400" />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Recent Transactions */}
+        <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18] xl:col-span-7">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
+              {t.dashboard.recentTransactions}
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('transactions')}
+              className="whitespace-nowrap text-xs font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300"
+            >
+              {t.dashboard.viewAll}
+            </button>
+          </div>
+
+          {recentTransactions.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-12 text-center">
+              <p className="text-sm text-neutral-500 dark:text-neutral-400">
+                {t.dashboard.noTransactions}
+              </p>
+              <button
+                type="button"
+                onClick={() => onQuickAdd('income')}
+                className="mt-4 min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+              >
+                {t.dashboard.logFirst}
+              </button>
+            </div>
+          ) : (
+            <div>
+              {recentTransactions.map((tx) => (
+                <TransactionRow
+                  key={tx.id}
+                  transaction={tx}
+                  accounts={accounts}
+                  categories={categories}
+                  currencyDisplay={currencyDisplay}
+                  onEdit={onEditTransaction}
+                  onDelete={onDeleteTransaction}
+                  editLabel={t.actions.edit}
+                  deleteLabel={t.actions.delete}
+                />
+              ))}
+            </div>
+          )}
+
+          <p className="mt-4 border-t border-neutral-100 pt-3 text-xs text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
+            {t.dashboard.independentNotice}
+          </p>
+        </section>
+      </div>
+
+      {/* Account History Drawer/Modal */}
+      {selectedAccount && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+          onClick={() => setSelectedAccountId(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="animate-rf-in flex max-h-[85vh] w-full max-w-xl flex-col rounded-t-3xl border border-neutral-200 bg-white shadow-xl dark:border-neutral-800 dark:bg-[#121D18] sm:rounded-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between border-b border-neutral-100 p-5 dark:border-neutral-800">
+              <div>
+                <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                  {selectedAccount.currency} · <span className="capitalize">{selectedAccount.type}</span>
+                </p>
+                <h3 className="mt-0.5 text-xl font-bold text-neutral-900 dark:text-neutral-50">
+                  {selectedAccount.name}
+                </h3>
+                <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {formatMoney(
+                    accountBalances[selectedAccount.id] ?? 0,
+                    selectedAccount.currency,
+                    currencyDisplay
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedAccountId(null)}
+                aria-label="Close"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-2">
+              {selectedAccountTxs.length === 0 ? (
+                <p className="py-10 text-center text-sm text-neutral-500 dark:text-neutral-400">
+                  {t.dashboard.noTransactions}
+                </p>
+              ) : (
+                selectedAccountTxs.map((tx) => (
+                  <TransactionRow
+                    key={tx.id}
+                    transaction={tx}
+                    accounts={accounts}
+                    categories={categories}
+                    currencyDisplay={currencyDisplay}
+                    onEdit={(item) => {
+                      setSelectedAccountId(null);
+                      onEditTransaction(item);
+                    }}
+                    onDelete={onDeleteTransaction}
+                    editLabel={t.actions.edit}
+                    deleteLabel={t.actions.delete}
+                  />
+                ))
+              )}
+            </div>
+
+            <div className="border-t border-neutral-100 px-5 py-3 text-xs text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
+              {t.form.openingBalance}:{' '}
+              <span className="font-mono tabular-nums">
+                {formatMoney(selectedAccount.openingBalance, selectedAccount.currency, currencyDisplay)}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
