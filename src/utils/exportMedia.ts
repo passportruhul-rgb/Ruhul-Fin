@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { toPng } from 'html-to-image';
 import { jsPDF } from 'jspdf';
 
@@ -6,6 +9,16 @@ interface ExportOptions {
   filename: string;
   isDark: boolean;
   title?: string;
+}
+
+export interface ExportResult {
+  kind: 'image' | 'pdf';
+  filename: string;
+  location: string;
+  previewDataUrl: string;
+  nativeUri?: string;
+  blob?: Blob;
+  isNative: boolean;
 }
 
 export function sanitizeFilenamePart(value: string): string {
@@ -295,7 +308,7 @@ async function captureElementPng({ element, isDark, title }: Omit<ExportOptions,
   }
 }
 
-function triggerBlobDownload(blob: Blob, filename: string) {
+export function triggerBlobDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -312,18 +325,128 @@ async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
   return res.blob();
 }
 
-export async function exportElementAsImage({ element, filename, isDark, title }: ExportOptions): Promise<'saved' | 'shared'> {
+function stripDataUrlPrefix(dataUrl: string): string {
+  const idx = dataUrl.indexOf(',');
+  return idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      resolve(stripDataUrlPrefix(result));
+    };
+    reader.onerror = () => reject(new Error('Failed to encode file.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function saveToNativeDevice(
+  safeName: string,
+  base64Data: string,
+  mimeLabel: string
+): Promise<{ uri: string; location: string }> {
+  const relativePath = `RuhulFinance/${safeName}`;
+  const writeRes = await Filesystem.writeFile({
+    path: relativePath,
+    data: base64Data,
+    directory: Directory.Documents,
+    recursive: true,
+  });
+
+  // Also attempt opening native Share sheet so the user can save to Gallery / open PDF / send immediately
+  try {
+    await Share.share({
+      title: `Ruhul Finance ${mimeLabel}`,
+      url: writeRes.uri,
+      dialogTitle: mimeLabel === 'PDF' ? 'Save / Open PDF' : 'Save to Gallery / Share Image',
+    });
+  } catch {
+    // Cancelling the share sheet is normal; the file is already saved in Documents/RuhulFinance
+  }
+
+  return {
+    uri: writeRes.uri,
+    location: `Documents/${relativePath}`,
+  };
+}
+
+export async function shareSavedResult(result: ExportResult, title?: string): Promise<boolean> {
+  if (result.isNative && result.nativeUri) {
+    await Share.share({
+      title: title ? `Ruhul Finance · ${title}` : 'Ruhul Finance',
+      url: result.nativeUri,
+      dialogTitle: result.kind === 'pdf' ? 'Open / Share PDF' : 'Save to Gallery / Share Image',
+    });
+    return true;
+  }
+
+  const blob = result.blob ?? (await dataUrlToBlob(result.previewDataUrl));
+  const mime = result.kind === 'pdf' ? 'application/pdf' : 'image/png';
+  const file = new File([blob], result.filename, { type: mime });
+  if (typeof navigator !== 'undefined' && navigator.canShare && navigator.canShare({ files: [file] })) {
+    await navigator.share({
+      title: title ? `Ruhul Finance · ${title}` : 'Ruhul Finance',
+      files: [file],
+    });
+    return true;
+  }
+  triggerBlobDownload(blob, result.filename);
+  return false;
+}
+
+export async function exportElementAsImage({ element, filename, isDark, title }: ExportOptions): Promise<ExportResult> {
   const dataUrl = await captureElementPng({ element, isDark, title });
-  const blob = await dataUrlToBlob(dataUrl);
   const safeName = filename.endsWith('.png') ? filename : `${filename}.png`;
+  const isNative = Capacitor.isNativePlatform();
+
+  if (isNative) {
+    const base64 = stripDataUrlPrefix(dataUrl);
+    const saved = await saveToNativeDevice(safeName, base64, 'Image');
+    return {
+      kind: 'image',
+      filename: safeName,
+      location: saved.location,
+      previewDataUrl: dataUrl,
+      nativeUri: saved.uri,
+      isNative: true,
+    };
+  }
+
+  const blob = await dataUrlToBlob(dataUrl);
   triggerBlobDownload(blob, safeName);
-  return 'saved';
+  return {
+    kind: 'image',
+    filename: safeName,
+    location: 'Downloads',
+    previewDataUrl: dataUrl,
+    blob,
+    isNative: false,
+  };
 }
 
 export async function shareElementAsImage({ element, filename, isDark, title }: ExportOptions): Promise<boolean> {
   const dataUrl = await captureElementPng({ element, isDark, title });
-  const blob = await dataUrlToBlob(dataUrl);
   const safeName = filename.endsWith('.png') ? filename : `${filename}.png`;
+
+  if (Capacitor.isNativePlatform()) {
+    const relativePath = `RuhulFinance/${safeName}`;
+    const writeRes = await Filesystem.writeFile({
+      path: relativePath,
+      data: stripDataUrlPrefix(dataUrl),
+      directory: Directory.Documents,
+      recursive: true,
+    });
+    await Share.share({
+      title: title ? `Ruhul Finance · ${title}` : 'Ruhul Finance',
+      url: writeRes.uri,
+      dialogTitle: 'Save to Gallery / Share Image',
+    });
+    return true;
+  }
+
+  const blob = await dataUrlToBlob(dataUrl);
   const file = new File([blob], safeName, { type: 'image/png' });
 
   if (typeof navigator !== 'undefined' && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -337,7 +460,121 @@ export async function shareElementAsImage({ element, filename, isDark, title }: 
   return false;
 }
 
-export async function printElement({ element, isDark, title }: Omit<ExportOptions, 'filename'>): Promise<void> {
+async function buildPdfFromDataUrl(dataUrl: string, isDark: boolean): Promise<jsPDF> {
+  const img = new Image();
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error('Could not render image for PDF export.'));
+    img.src = dataUrl;
+  });
+
+  const imgWidthPx = img.naturalWidth || 1000;
+  const imgHeightPx = img.naturalHeight || 1400;
+  const pageBgHex = getBackgroundColor(isDark);
+
+  const pdf = new jsPDF({
+    orientation: imgWidthPx > imgHeightPx ? 'landscape' : 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const pageHeight = pdf.internal.pageSize.getHeight();
+  const margin = 6;
+  const usableWidth = pageWidth - margin * 2;
+  const usableHeight = pageHeight - margin * 2;
+
+  const paintPageBg = () => {
+    pdf.setFillColor(pageBgHex);
+    pdf.rect(0, 0, pageWidth, pageHeight, 'F');
+  };
+
+  const scaledHeight = (imgHeightPx * usableWidth) / imgWidthPx;
+
+  if (scaledHeight <= usableHeight) {
+    paintPageBg();
+    pdf.addImage(dataUrl, 'PNG', margin, margin, usableWidth, scaledHeight, undefined, 'FAST');
+  } else {
+    const pxPerMm = imgWidthPx / usableWidth;
+    const stripHeightPx = Math.floor(usableHeight * pxPerMm);
+    const totalPages = Math.min(Math.ceil(imgHeightPx / stripHeightPx), 15);
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
+        if (pageIdx > 0) pdf.addPage();
+        paintPageBg();
+
+        const sy = pageIdx * stripHeightPx;
+        const sh = Math.min(stripHeightPx, imgHeightPx - sy);
+        canvas.width = imgWidthPx;
+        canvas.height = sh;
+        ctx.fillStyle = pageBgHex;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, sy, imgWidthPx, sh, 0, 0, imgWidthPx, sh);
+
+        const sliceUrl = canvas.toDataURL('image/png');
+        const sliceHeightMm = sh / pxPerMm;
+        pdf.addImage(sliceUrl, 'PNG', margin, margin, usableWidth, sliceHeightMm, undefined, 'FAST');
+      }
+    } else {
+      paintPageBg();
+      pdf.addImage(dataUrl, 'PNG', margin, margin, usableWidth, scaledHeight, undefined, 'FAST');
+    }
+  }
+
+  return pdf;
+}
+
+export async function exportElementAsPdf({ element, filename, isDark, title }: ExportOptions): Promise<ExportResult> {
+  const dataUrl = await captureElementPng({ element, isDark, title });
+  const safeName = filename.endsWith('.pdf') ? filename : `${filename}.pdf`;
+  const pdf = await buildPdfFromDataUrl(dataUrl, isDark);
+  const blob = pdf.output('blob');
+  const isNative = Capacitor.isNativePlatform();
+
+  if (isNative) {
+    const base64 = await blobToBase64(blob);
+    const saved = await saveToNativeDevice(safeName, base64, 'PDF');
+    return {
+      kind: 'pdf',
+      filename: safeName,
+      location: saved.location,
+      previewDataUrl: dataUrl,
+      nativeUri: saved.uri,
+      isNative: true,
+    };
+  }
+
+  triggerBlobDownload(blob, safeName);
+  return {
+    kind: 'pdf',
+    filename: safeName,
+    location: 'Downloads',
+    previewDataUrl: dataUrl,
+    blob,
+    isNative: false,
+  };
+}
+
+export async function printElement({
+  element,
+  filename,
+  isDark,
+  title,
+}: Omit<ExportOptions, 'filename'> & { filename?: string }): Promise<ExportResult | null> {
+  // Android WebView (Capacitor) does not support iframe.print(); export PDF & open native Share/Print sheet instead!
+  if (Capacitor.isNativePlatform()) {
+    return exportElementAsPdf({
+      element,
+      filename: filename || `ruhul-finance-print-${Date.now()}.pdf`,
+      isDark,
+      title,
+    });
+  }
+
   const dataUrl = await captureElementPng({ element, isDark, title });
   const iframe = document.createElement('iframe');
   iframe.setAttribute('aria-hidden', 'true');
@@ -403,78 +640,6 @@ export async function printElement({ element, isDark, title }: Omit<ExportOption
       window.setTimeout(() => iframe.remove(), 2000);
     }
   }, 150);
-}
 
-export async function exportElementAsPdf({ element, filename, isDark, title }: ExportOptions): Promise<'saved'> {
-  const dataUrl = await captureElementPng({ element, isDark, title });
-  const safeName = filename.endsWith('.pdf') ? filename : `${filename}.pdf`;
-
-  const img = new Image();
-  await new Promise<void>((resolve, reject) => {
-    img.onload = () => resolve();
-    img.onerror = () => reject(new Error('Could not render image for PDF export.'));
-    img.src = dataUrl;
-  });
-
-  const imgWidthPx = img.naturalWidth || 1000;
-  const imgHeightPx = img.naturalHeight || 1400;
-  const pageBgHex = getBackgroundColor(isDark);
-
-  const pdf = new jsPDF({
-    orientation: imgWidthPx > imgHeightPx ? 'landscape' : 'portrait',
-    unit: 'mm',
-    format: 'a4',
-    compress: true,
-  });
-
-  const pageWidth = pdf.internal.pageSize.getWidth();
-  const pageHeight = pdf.internal.pageSize.getHeight();
-  const margin = 6;
-  const usableWidth = pageWidth - margin * 2;
-  const usableHeight = pageHeight - margin * 2;
-
-  const paintPageBg = () => {
-    pdf.setFillColor(pageBgHex);
-    pdf.rect(0, 0, pageWidth, pageHeight, 'F');
-  };
-
-  const scaledHeight = (imgHeightPx * usableWidth) / imgWidthPx;
-
-  if (scaledHeight <= usableHeight) {
-    // Fit cleanly on a single A4 page with centered aspect ratio
-    paintPageBg();
-    pdf.addImage(dataUrl, 'PNG', margin, margin, usableWidth, scaledHeight, undefined, 'FAST');
-  } else {
-    // Slice the raster cleanly into non-overlapping page strips via canvas so lines never overlap or repeat
-    const pxPerMm = imgWidthPx / usableWidth;
-    const stripHeightPx = Math.floor(usableHeight * pxPerMm);
-    const totalPages = Math.min(Math.ceil(imgHeightPx / stripHeightPx), 15);
-
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
-        if (pageIdx > 0) pdf.addPage();
-        paintPageBg();
-
-        const sy = pageIdx * stripHeightPx;
-        const sh = Math.min(stripHeightPx, imgHeightPx - sy);
-        canvas.width = imgWidthPx;
-        canvas.height = sh;
-        ctx.fillStyle = pageBgHex;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, sy, imgWidthPx, sh, 0, 0, imgWidthPx, sh);
-
-        const sliceUrl = canvas.toDataURL('image/png');
-        const sliceHeightMm = sh / pxPerMm;
-        pdf.addImage(sliceUrl, 'PNG', margin, margin, usableWidth, sliceHeightMm, undefined, 'FAST');
-      }
-    } else {
-      paintPageBg();
-      pdf.addImage(dataUrl, 'PNG', margin, margin, usableWidth, scaledHeight, undefined, 'FAST');
-    }
-  }
-
-  pdf.save(safeName);
-  return 'saved';
+  return null;
 }
