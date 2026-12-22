@@ -23,12 +23,33 @@ import {
 import { createDefaultAccounts, createDefaultCategories, SCHEMA_VERSION } from '../db/seed';
 import { db, handleFirestoreError, OperationType } from './config';
 
-function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) out[k] = v;
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function stripUndefinedValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedValue(item)).filter((item) => item !== undefined);
   }
-  return out;
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) {
+        const cleaned = stripUndefinedValue(v);
+        if (cleaned !== undefined) {
+          out[k] = cleaned;
+        }
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  return stripUndefinedValue(obj) as Record<string, unknown>;
 }
 
 export interface UserProfileRecord {
@@ -190,6 +211,11 @@ export async function loadUserDatabase(
         amount: Number(data.amount) || 0,
         description: String(data.description),
         notes: typeof data.notes === 'string' ? data.notes : undefined,
+        refType: data.refType === 'loan' || data.refType === 'investment' ? data.refType : undefined,
+        refId: typeof data.refId === 'string' ? data.refId : undefined,
+        refAction: typeof data.refAction === 'string' ? (data.refAction as Transaction['refAction']) : undefined,
+        refName: typeof data.refName === 'string' ? data.refName : undefined,
+        noAccountImpact: Boolean(data.noAccountImpact) || undefined,
         createdAt: String(data.createdAt || new Date().toISOString()),
         updatedAt: String(data.updatedAt || new Date().toISOString()),
       };
@@ -205,6 +231,7 @@ export async function loadUserDatabase(
         amount: Number(data.amount) || 0,
         date: String(data.date),
         dueDate: typeof data.dueDate === 'string' ? data.dueDate : undefined,
+        accountId: typeof data.accountId === 'string' ? data.accountId : undefined,
         notes: typeof data.notes === 'string' ? data.notes : undefined,
         repayments: Array.isArray(data.repayments) ? data.repayments : [],
         createdAt: String(data.createdAt || new Date().toISOString()),
@@ -222,6 +249,7 @@ export async function loadUserDatabase(
         currency: data.currency === 'BDT' ? 'BDT' : 'SAR',
         principalAmount: Number(data.principalAmount) || 0,
         date: String(data.date),
+        accountId: typeof data.accountId === 'string' ? data.accountId : undefined,
         notes: typeof data.notes === 'string' ? data.notes : undefined,
         entries: Array.isArray(data.entries) ? data.entries : [],
         createdAt: String(data.createdAt || new Date().toISOString()),
@@ -331,6 +359,11 @@ export async function saveTransactionToCloud(uid: string, tx: Transaction): Prom
         amount: tx.amount,
         description: tx.description.trim().slice(0, 160) || 'Transaction',
         notes: tx.notes?.trim().slice(0, 400),
+        refType: tx.refType,
+        refId: tx.refId,
+        refAction: tx.refAction,
+        refName: tx.refName?.trim().slice(0, 120),
+        noAccountImpact: tx.noAccountImpact === true ? true : undefined,
         createdAt: tx.createdAt,
         updatedAt: tx.updatedAt,
       })
@@ -362,6 +395,7 @@ export async function saveLoanToCloud(uid: string, loan: Loan): Promise<void> {
         amount: loan.amount,
         date: loan.date,
         dueDate: loan.dueDate,
+        accountId: loan.accountId,
         notes: loan.notes?.trim().slice(0, 400),
         repayments: loan.repayments.slice(0, 100),
         createdAt: loan.createdAt,
@@ -395,6 +429,7 @@ export async function saveInvestmentToCloud(uid: string, inv: Investment): Promi
         currency: inv.currency,
         principalAmount: inv.principalAmount,
         date: inv.date,
+        accountId: inv.accountId,
         notes: inv.notes?.trim().slice(0, 400),
         entries: inv.entries.slice(0, 100),
         createdAt: inv.createdAt,
@@ -484,6 +519,11 @@ export async function replaceUserDatabaseInCloud(
           amount: tx.amount,
           description: tx.description.trim().slice(0, 160) || 'Transaction',
           notes: tx.notes?.trim().slice(0, 400),
+          refType: tx.refType,
+          refId: tx.refId,
+          refAction: tx.refAction,
+          refName: tx.refName?.trim().slice(0, 120),
+          noAccountImpact: tx.noAccountImpact === true ? true : undefined,
           createdAt: tx.createdAt,
           updatedAt: tx.updatedAt,
         }),
@@ -498,6 +538,7 @@ export async function replaceUserDatabaseInCloud(
           amount: loan.amount,
           date: loan.date,
           dueDate: loan.dueDate,
+          accountId: loan.accountId,
           notes: loan.notes?.trim().slice(0, 400),
           repayments: loan.repayments.slice(0, 100),
           createdAt: loan.createdAt,
@@ -514,6 +555,7 @@ export async function replaceUserDatabaseInCloud(
           currency: inv.currency,
           principalAmount: inv.principalAmount,
           date: inv.date,
+          accountId: inv.accountId,
           notes: inv.notes?.trim().slice(0, 400),
           entries: inv.entries.slice(0, 100),
           createdAt: inv.createdAt,

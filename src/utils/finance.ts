@@ -74,10 +74,22 @@ export function formatMonthLabel(monthKey: string): string {
   });
 }
 
+export function isTxCountedAsIncome(tx: Transaction): boolean {
+  if (tx.type !== 'income') return false;
+  if (!tx.refAction) return true;
+  return tx.refAction === 'inv_profit';
+}
+
+export function isTxCountedAsExpense(tx: Transaction): boolean {
+  if (tx.type !== 'expense') return false;
+  if (!tx.refAction) return true;
+  return tx.refAction === 'inv_loss';
+}
+
 export function computeAccountBalance(account: Account, transactions: Transaction[]): number {
   let balance = account.openingBalance;
   for (const tx of transactions) {
-    if (tx.currency !== account.currency) continue;
+    if (tx.currency !== account.currency || tx.noAccountImpact) continue;
     if (tx.type === 'income' && tx.accountId === account.id) {
       balance += tx.amount;
     } else if (tx.type === 'expense' && tx.accountId === account.id) {
@@ -99,6 +111,7 @@ export function computeAllAccountBalances(
     balances[acc.id] = acc.openingBalance;
   }
   for (const tx of transactions) {
+    if (tx.noAccountImpact) continue;
     if (tx.type === 'income') {
       if (tx.accountId in balances) balances[tx.accountId] += tx.amount;
     } else if (tx.type === 'expense') {
@@ -131,9 +144,9 @@ export function computeCurrencySummary(
   for (const tx of transactions) {
     if (tx.currency !== currency) continue;
     if (periodPrefix && !tx.date.startsWith(periodPrefix)) continue;
-    if (tx.type === 'income') income += tx.amount;
-    else if (tx.type === 'expense') expenses += tx.amount;
-    // Transfers are deliberately excluded from income and expenses.
+    if (isTxCountedAsIncome(tx)) income += tx.amount;
+    else if (isTxCountedAsExpense(tx)) expenses += tx.amount;
+    // Transfers, loan principals/repayments, and investment principals/returns are excluded from income/expense.
   }
 
   return {
@@ -170,24 +183,30 @@ export function computeInvestmentMetrics(investment: Investment): {
   returnedPrincipal: number;
   remainingReceivable: number;
   totalProfit: number;
+  totalLoss: number;
+  netProfit: number;
   returnPct: number;
 } {
   let returnedPrincipal = 0;
   let totalProfit = 0;
+  let totalLoss = 0;
   for (const entry of investment.entries) {
     if (entry.type === 'principal_return') {
       returnedPrincipal += entry.amount;
     } else if (entry.type === 'profit') {
       totalProfit += entry.amount;
+    } else if (entry.type === 'loss') {
+      totalLoss += entry.amount;
     }
   }
-  const remainingReceivable = Math.max(0, investment.principalAmount - returnedPrincipal);
+  const remainingReceivable = Math.max(0, investment.principalAmount - returnedPrincipal - totalLoss);
+  const netProfit = totalProfit - totalLoss;
   const returnPct =
     investment.principalAmount > 0
-      ? Math.min(100, Math.round((returnedPrincipal / investment.principalAmount) * 100))
+      ? Math.min(100, Math.round(((returnedPrincipal + totalLoss) / investment.principalAmount) * 100))
       : 0;
 
-  return { returnedPrincipal, remainingReceivable, totalProfit, returnPct };
+  return { returnedPrincipal, remainingReceivable, totalProfit, totalLoss, netProfit, returnPct };
 }
 
 export function getLastNMonthKeys(count: number, endMonthKey?: string): string[] {

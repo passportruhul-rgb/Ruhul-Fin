@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Download, Search } from 'lucide-react';
 import {
   Account,
   Category,
   Currency,
   CurrencyDisplay,
+  Language,
   Transaction,
   TransactionType,
 } from '../types/finance';
@@ -14,17 +15,23 @@ import {
   exportTransactionsCsv,
   formatMoney,
   getTodayIso,
+  isTxCountedAsExpense,
+  isTxCountedAsIncome,
 } from '../utils/finance';
 import { TransactionRow } from './TransactionRow';
+import { ExportMediaButtons } from './ExportMediaButtons';
 
 interface TransactionsListViewProps {
   accounts: Account[];
   categories: Category[];
   transactions: Transaction[];
   currencyDisplay: CurrencyDisplay;
+  language: Language;
+  isDark: boolean;
   t: Translations;
   onEdit: (tx: Transaction) => void;
   onDelete: (tx: Transaction) => void;
+  onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
 
 export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
@@ -32,10 +39,15 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
   categories,
   transactions,
   currencyDisplay,
+  language,
+  isDark,
   t,
   onEdit,
   onDelete,
+  onNotify,
 }) => {
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | TransactionType>('all');
   const [currencyFilter, setCurrencyFilter] = useState<'all' | Currency>('all');
@@ -81,8 +93,8 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
       BDT: { income: 0, expense: 0 },
     };
     for (const tx of filtered) {
-      if (tx.type === 'income') result[tx.currency].income += tx.amount;
-      else if (tx.type === 'expense') result[tx.currency].expense += tx.amount;
+      if (isTxCountedAsIncome(tx)) result[tx.currency].income += tx.amount;
+      else if (isTxCountedAsExpense(tx)) result[tx.currency].expense += tx.amount;
     }
     return result;
   }, [filtered]);
@@ -93,7 +105,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
   };
 
   return (
-    <div className="animate-rf-in space-y-5 pb-8">
+    <div ref={pageRef} className="animate-rf-in space-y-5 pb-8">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-50">
@@ -104,18 +116,28 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportCsv}
-          className="flex min-h-[42px] items-center gap-2 rounded-xl border border-neutral-200 bg-white px-4 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-50 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap"
-        >
-          <Download className="h-4 w-4" />
-          <span>{t.actions.exportCsv}</span>
-        </button>
+        <div data-export-ignore="true" className="flex flex-wrap items-center gap-2">
+          <ExportMediaButtons
+            targetRef={pageRef}
+            filenameBase="ruhul-finance-transactions"
+            title={t.transactions.title}
+            isDark={isDark}
+            isBengali={language === 'bn'}
+            onNotify={onNotify}
+          />
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-neutral-200 bg-white px-3 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-50 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>CSV</span>
+          </button>
+        </div>
       </div>
 
       {/* Filters */}
-      <div className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#121D18]">
+      <div data-export-ignore="true" className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#121D18]">
         <div className="relative">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
           <input
@@ -210,7 +232,27 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
       </div>
 
       {/* List */}
-      <div className="rounded-2xl border border-neutral-200 bg-white px-5 py-2 dark:border-neutral-800 dark:bg-[#121D18]">
+      <div ref={listRef} className="rounded-2xl border border-neutral-200 bg-white px-5 py-3 dark:border-neutral-800 dark:bg-[#121D18]">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-2.5 dark:border-neutral-800">
+          <p className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
+            {language === 'bn'
+              ? `তালিকা (${filtered.length} টি লেনদেন)`
+              : `Entries (${filtered.length})`}
+          </p>
+          <ExportMediaButtons
+            targetRef={listRef}
+            filenameBase="ruhul-finance-filtered-transactions"
+            title={
+              language === 'bn'
+                ? `লেনদেন তালিকা (${filtered.length} টি)`
+                : `Transactions List (${filtered.length})`
+            }
+            isDark={isDark}
+            isBengali={language === 'bn'}
+            compact
+            onNotify={onNotify}
+          />
+        </div>
         {filtered.length === 0 ? (
           <p className="py-12 text-center text-sm text-neutral-500 dark:text-neutral-400">
             {t.transactions.noMatches}

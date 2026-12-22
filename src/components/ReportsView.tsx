@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -16,6 +16,7 @@ import {
   Category,
   Currency,
   CurrencyDisplay,
+  Language,
   Transaction,
 } from '../types/finance';
 import { Translations } from '../i18n/translations';
@@ -27,7 +28,10 @@ import {
   getCurrentMonthKey,
   getLastNMonthKeys,
   getTodayIso,
+  isTxCountedAsExpense,
+  isTxCountedAsIncome,
 } from '../utils/finance';
+import { ExportMediaButtons } from './ExportMediaButtons';
 
 interface ReportsViewProps {
   accounts: Account[];
@@ -35,7 +39,10 @@ interface ReportsViewProps {
   transactions: Transaction[];
   currencyDisplay: CurrencyDisplay;
   defaultCurrency: Currency;
+  language: Language;
+  isDark: boolean;
   t: Translations;
+  onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
 
 type PeriodMode = 'daily' | 'monthly' | 'yearly';
@@ -57,8 +64,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   transactions,
   currencyDisplay,
   defaultCurrency,
+  language,
+  isDark,
   t,
+  onNotify,
 }) => {
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const summaryRef = useRef<HTMLDivElement | null>(null);
+  const barChartRef = useRef<HTMLElement | null>(null);
+  const areaChartRef = useRef<HTMLElement | null>(null);
+  const categoryRef = useRef<HTMLElement | null>(null);
+  const accountsRef = useRef<HTMLElement | null>(null);
   const [periodMode, setPeriodMode] = useState<PeriodMode>('monthly');
   const [selectedDate, setSelectedDate] = useState(getTodayIso());
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthKey());
@@ -88,8 +104,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     let expense = 0;
     for (const tx of filteredPeriodTxs) {
       if (tx.currency !== curr) continue;
-      if (tx.type === 'income') income += tx.amount;
-      else if (tx.type === 'expense') expense += tx.amount;
+      if (isTxCountedAsIncome(tx)) income += tx.amount;
+      else if (isTxCountedAsExpense(tx)) expense += tx.amount;
     }
     return { income, expense, savings: income - expense };
   };
@@ -110,8 +126,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           if (tx.currency !== chartCurrency || !tx.date.startsWith(mk)) continue;
           if (accountFilter !== 'all' && tx.accountId !== accountFilter) continue;
           if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) continue;
-          if (tx.type === 'income') income += tx.amount;
-          else if (tx.type === 'expense') expense += tx.amount;
+          if (isTxCountedAsIncome(tx)) income += tx.amount;
+          else if (isTxCountedAsExpense(tx)) expense += tx.amount;
         }
         return {
           label: mk.slice(5),
@@ -140,8 +156,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           if (tx.currency !== chartCurrency || tx.date !== iso) continue;
           if (accountFilter !== 'all' && tx.accountId !== accountFilter) continue;
           if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) continue;
-          if (tx.type === 'income') income += tx.amount;
-          else if (tx.type === 'expense') expense += tx.amount;
+          if (isTxCountedAsIncome(tx)) income += tx.amount;
+          else if (isTxCountedAsExpense(tx)) expense += tx.amount;
         }
         return {
           label: iso.slice(5),
@@ -161,8 +177,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         if (tx.currency !== chartCurrency || !tx.date.startsWith(mk)) continue;
         if (accountFilter !== 'all' && tx.accountId !== accountFilter) continue;
         if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) continue;
-        if (tx.type === 'income') income += tx.amount;
-        else if (tx.type === 'expense') expense += tx.amount;
+        if (isTxCountedAsIncome(tx)) income += tx.amount;
+        else if (isTxCountedAsExpense(tx)) expense += tx.amount;
       }
       return {
         label: formatMonthLabel(mk).split(' ')[0],
@@ -176,7 +192,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const categoryBreakdown = useMemo(() => {
     const totals = new Map<string, number>();
     for (const tx of filteredPeriodTxs) {
-      if (tx.currency !== chartCurrency || tx.type !== 'expense') continue;
+      if (tx.currency !== chartCurrency || !isTxCountedAsExpense(tx)) continue;
       const key = tx.categoryId ?? 'uncategorized';
       totals.set(key, (totals.get(key) ?? 0) + tx.amount);
     }
@@ -212,18 +228,29 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     'min-h-[40px] rounded-xl border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200';
 
   return (
-    <div className="animate-rf-in space-y-6 pb-8">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-50">
-          {t.reports.title}
-        </h1>
-        <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-          {t.reports.subtitle}
-        </p>
+    <div ref={pageRef} className="animate-rf-in space-y-6 pb-8">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-50">
+            {t.reports.title}
+          </h1>
+          <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
+            {t.reports.subtitle}
+          </p>
+        </div>
+
+        <ExportMediaButtons
+          targetRef={pageRef}
+          filenameBase={`ruhul-finance-report-${periodMode}-${periodPrefix}`}
+          title={`${t.reports.title} · ${periodPrefix}`}
+          isDark={isDark}
+          isBengali={language === 'bn'}
+          onNotify={onNotify}
+        />
       </div>
 
       {/* Filters toolbar */}
-      <div className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#121D18]">
+      <div data-export-ignore="true" className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#121D18]">
         <div className="flex items-center gap-1 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800/80">
           {(['daily', 'monthly', 'yearly'] as const).map((mode) => (
             <button
@@ -299,7 +326,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       </div>
 
       {/* Separated SAR and BDT Period Summary Cards */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div ref={summaryRef} className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
+            {language === 'bn' ? 'সময়ভিত্তিক সারসংক্ষেপ' : 'Period Summary'} · {periodPrefix}
+          </p>
+          <ExportMediaButtons
+            targetRef={summaryRef}
+            filenameBase={`ruhul-finance-summary-${periodPrefix}`}
+            title={`${language === 'bn' ? 'সারসংক্ষেপ' : 'Summary'} · ${periodPrefix}`}
+            isDark={isDark}
+            isBengali={language === 'bn'}
+            compact
+            onNotify={onNotify}
+          />
+        </div>
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {(
           [
             { curr: 'SAR' as Currency, title: t.reports.sarSummary, data: sarSummary },
@@ -326,23 +368,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 {chartCurrency === curr ? 'Viewing Charts' : 'Show Charts'}
               </button>
             </div>
-            <div className="mt-4 grid grid-cols-3 gap-3">
-              <div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">{t.dashboard.totalIncome}</p>
-                <p className="mt-1 font-mono text-base font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+            <div className="mt-4 grid grid-cols-3 gap-x-3 gap-y-2">
+              <div className="min-w-0">
+                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.dashboard.totalIncome}</p>
+                <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-emerald-700 dark:text-emerald-400 sm:text-base">
                   {formatMoney(data.income, curr, currencyDisplay)}
                 </p>
               </div>
-              <div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">{t.dashboard.totalExpenses}</p>
-                <p className="mt-1 font-mono text-base font-semibold tabular-nums text-neutral-900 dark:text-neutral-100">
+              <div className="min-w-0">
+                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.dashboard.totalExpenses}</p>
+                <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-neutral-900 dark:text-neutral-100 sm:text-base">
                   {formatMoney(data.expense, curr, currencyDisplay)}
                 </p>
               </div>
-              <div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">{t.dashboard.totalSavings}</p>
+              <div className="min-w-0">
+                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.dashboard.totalSavings}</p>
                 <p
-                  className={`mt-1 font-mono text-base font-semibold tabular-nums ${
+                  className={`mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums sm:text-base ${
                     data.savings >= 0
                       ? 'text-emerald-700 dark:text-emerald-400'
                       : 'text-rose-600 dark:text-rose-400'
@@ -354,13 +396,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           </div>
         ))}
+        </div>
       </div>
 
       {/* Charts grid strictly scoped to chartCurrency */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         {/* Income vs Expense Chart */}
-        <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
-          <div className="mb-4 flex items-center justify-between gap-2">
+        <section ref={barChartRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
             <div>
               <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
                 {t.reports.incomeVsExpense} ({chartCurrency})
@@ -373,6 +416,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     : `Months in ${selectedYear}`}
               </p>
             </div>
+            <ExportMediaButtons
+              targetRef={barChartRef}
+              filenameBase={`ruhul-finance-income-expense-${chartCurrency}-${periodPrefix}`}
+              title={`${t.reports.incomeVsExpense} (${chartCurrency})`}
+              isDark={isDark}
+              isBengali={language === 'bn'}
+              compact
+              onNotify={onNotify}
+            />
           </div>
 
           <div className="h-[260px] w-full">
@@ -402,14 +454,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </section>
 
         {/* Savings Trend Chart */}
-        <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
-          <div className="mb-4">
-            <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
-              {t.reports.savingsTrend} ({chartCurrency})
-            </h3>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              Net period savings: {formatMoney(activeCurrencySummary.savings, chartCurrency, currencyDisplay)}
-            </p>
+        <section ref={areaChartRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
+                {t.reports.savingsTrend} ({chartCurrency})
+              </h3>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                Net period savings: {formatMoney(activeCurrencySummary.savings, chartCurrency, currencyDisplay)}
+              </p>
+            </div>
+            <ExportMediaButtons
+              targetRef={areaChartRef}
+              filenameBase={`ruhul-finance-savings-${chartCurrency}-${periodPrefix}`}
+              title={`${t.reports.savingsTrend} (${chartCurrency})`}
+              isDark={isDark}
+              isBengali={language === 'bn'}
+              compact
+              onNotify={onNotify}
+            />
           </div>
 
           <div className="h-[260px] w-full">
@@ -451,10 +514,21 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </section>
 
         {/* Category-wise Expense Chart */}
-        <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
-          <h3 className="mb-4 text-base font-semibold text-neutral-900 dark:text-neutral-50">
-            {t.reports.categoryExpenses} ({chartCurrency})
-          </h3>
+        <section ref={categoryRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
+              {t.reports.categoryExpenses} ({chartCurrency})
+            </h3>
+            <ExportMediaButtons
+              targetRef={categoryRef}
+              filenameBase={`ruhul-finance-categories-${chartCurrency}-${periodPrefix}`}
+              title={`${t.reports.categoryExpenses} (${chartCurrency})`}
+              isDark={isDark}
+              isBengali={language === 'bn'}
+              compact
+              onNotify={onNotify}
+            />
+          </div>
 
           {categoryBreakdown.length === 0 ? (
             <p className="py-16 text-center text-sm text-neutral-500 dark:text-neutral-400">
@@ -493,11 +567,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
               <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
                 {categoryBreakdown.map((item) => (
-                  <div key={item.name} className="flex items-center justify-between py-2 text-sm">
-                    <span className="truncate text-neutral-700 dark:text-neutral-300">
-                      {item.name} · <span className="text-xs text-neutral-400">{item.pct}%</span>
+                  <div key={item.name} className="flex items-start justify-between gap-3 py-2.5 text-sm">
+                    <span className="min-w-0 flex-1 break-words leading-snug text-neutral-700 dark:text-neutral-300">
+                      {item.name} · <span className="whitespace-nowrap text-xs text-neutral-400">{item.pct}%</span>
                     </span>
-                    <span className="font-mono text-sm font-semibold tabular-nums text-neutral-900 dark:text-neutral-100">
+                    <span className="shrink-0 whitespace-nowrap font-mono text-sm font-semibold leading-snug tabular-nums text-neutral-900 dark:text-neutral-100">
                       {formatMoney(item.value, chartCurrency, currencyDisplay)}
                     </span>
                   </div>
@@ -508,10 +582,21 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </section>
 
         {/* Account-wise balances */}
-        <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
-          <h3 className="mb-4 text-base font-semibold text-neutral-900 dark:text-neutral-50">
-            {t.reports.accountBalances}
-          </h3>
+        <section ref={accountsRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
+              {t.reports.accountBalances}
+            </h3>
+            <ExportMediaButtons
+              targetRef={accountsRef}
+              filenameBase={`ruhul-finance-balances-${periodPrefix}`}
+              title={t.reports.accountBalances}
+              isDark={isDark}
+              isBengali={language === 'bn'}
+              compact
+              onNotify={onNotify}
+            />
+          </div>
 
           <div className="space-y-4">
             {(['SAR', 'BDT'] as const).map((curr) => (
@@ -523,11 +608,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   {accounts
                     .filter((a) => a.currency === curr)
                     .map((acc) => (
-                      <div key={acc.id} className="flex items-center justify-between py-2.5 text-sm">
-                        <span className="truncate font-medium text-neutral-800 dark:text-neutral-200">
+                      <div key={acc.id} className="flex items-start justify-between gap-3 py-2.5 text-sm">
+                        <span className="min-w-0 flex-1 break-words font-medium leading-snug text-neutral-800 dark:text-neutral-200">
                           {acc.name}
                         </span>
-                        <span className="font-mono font-semibold tabular-nums text-neutral-900 dark:text-neutral-100">
+                        <span className="shrink-0 whitespace-nowrap font-mono font-semibold leading-snug tabular-nums text-neutral-900 dark:text-neutral-100">
                           {formatMoney(balances[acc.id] ?? 0, curr, currencyDisplay)}
                         </span>
                       </div>

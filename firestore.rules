@@ -93,7 +93,7 @@ service cloud.firestore {
 
     function isValidTransaction(data, userId) {
       return data.keys().hasAll(['ownerId', 'type', 'date', 'currency', 'accountId', 'amount', 'description', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'type', 'date', 'currency', 'accountId', 'toAccountId', 'categoryId', 'amount', 'description', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'type', 'date', 'currency', 'accountId', 'toAccountId', 'categoryId', 'amount', 'description', 'notes', 'refType', 'refId', 'refAction', 'refName', 'noAccountImpact', 'createdAt', 'updatedAt'])
         && data.ownerId == userId
         && (data.type == 'income' || data.type == 'expense' || data.type == 'transfer')
         && isIsoDate(data.date)
@@ -104,13 +104,18 @@ service cloud.firestore {
         && data.amount is number && data.amount > 0
         && data.description is string && data.description.size() >= 1 && data.description.size() <= 160
         && isOptionalString(data, 'notes', 400)
+        && (!('refType' in data) || data.refType == 'loan' || data.refType == 'investment')
+        && isOptionalId(data, 'refId')
+        && (!('refAction' in data) || data.refAction in ['loan_given', 'loan_taken', 'loan_repay_received', 'loan_repay_paid', 'inv_principal', 'inv_return', 'inv_profit', 'inv_loss'])
+        && isOptionalString(data, 'refName', 120)
+        && (!('noAccountImpact' in data) || data.noAccountImpact is bool)
         && data.createdAt is string && data.createdAt.size() <= 40
         && data.updatedAt is string && data.updatedAt.size() <= 40;
     }
 
     function isValidLoan(data, userId) {
       return data.keys().hasAll(['ownerId', 'counterparty', 'direction', 'currency', 'amount', 'date', 'repayments', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'counterparty', 'direction', 'currency', 'amount', 'date', 'dueDate', 'notes', 'repayments', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'counterparty', 'direction', 'currency', 'amount', 'date', 'dueDate', 'accountId', 'notes', 'repayments', 'createdAt', 'updatedAt'])
         && data.ownerId == userId
         && data.counterparty is string && data.counterparty.size() >= 1 && data.counterparty.size() <= 100
         && (data.direction == 'given' || data.direction == 'taken')
@@ -118,6 +123,7 @@ service cloud.firestore {
         && data.amount is number && data.amount > 0
         && isIsoDate(data.date)
         && isOptionalIsoDate(data, 'dueDate')
+        && isOptionalId(data, 'accountId')
         && isOptionalString(data, 'notes', 400)
         && data.repayments is list && data.repayments.size() <= 100
         && (data.repayments.size() == 0 || data.repayments[0] is map)
@@ -127,7 +133,7 @@ service cloud.firestore {
 
     function isValidInvestment(data, userId) {
       return data.keys().hasAll(['ownerId', 'name', 'organization', 'category', 'currency', 'principalAmount', 'date', 'entries', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'organization', 'category', 'currency', 'principalAmount', 'date', 'notes', 'entries', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'organization', 'category', 'currency', 'principalAmount', 'date', 'accountId', 'notes', 'entries', 'createdAt', 'updatedAt'])
         && data.ownerId == userId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.organization is string && data.organization.size() <= 100
@@ -135,6 +141,7 @@ service cloud.firestore {
         && isCurrency(data.currency)
         && data.principalAmount is number && data.principalAmount > 0
         && isIsoDate(data.date)
+        && isOptionalId(data, 'accountId')
         && isOptionalString(data, 'notes', 400)
         && data.entries is list && data.entries.size() <= 100
         && (data.entries.size() == 0 || data.entries[0] is map)
@@ -224,7 +231,7 @@ service cloud.firestore {
           && isValidTransaction(incoming(), userId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'date', 'currency', 'accountId', 'toAccountId', 'categoryId', 'amount', 'description', 'notes', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'date', 'currency', 'accountId', 'toAccountId', 'categoryId', 'amount', 'description', 'notes', 'refType', 'refId', 'refAction', 'refName', 'noAccountImpact', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(transactionId);
       }
 
@@ -242,7 +249,7 @@ service cloud.firestore {
           && isValidLoan(incoming(), userId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['counterparty', 'direction', 'currency', 'amount', 'date', 'dueDate', 'notes', 'repayments', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['counterparty', 'direction', 'currency', 'amount', 'date', 'dueDate', 'accountId', 'notes', 'repayments', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(loanId);
       }
 
@@ -260,7 +267,7 @@ service cloud.firestore {
           && isValidInvestment(incoming(), userId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'organization', 'category', 'currency', 'principalAmount', 'date', 'notes', 'entries', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'organization', 'category', 'currency', 'principalAmount', 'date', 'accountId', 'notes', 'entries', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(investmentId);
       }
     }

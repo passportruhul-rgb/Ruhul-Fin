@@ -1,39 +1,97 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Info, RotateCcw } from 'lucide-react';
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowRight,
+  ArrowUpRight,
+  HandCoins,
+  Info,
+  RotateCcw,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react';
 import {
   Account,
   Category,
   Currency,
+  Investment,
+  Language,
+  Loan,
   Transaction,
-  TransactionType,
+  UnifiedEntryMode,
 } from '../types/finance';
 import { Translations } from '../i18n/translations';
-import { getTodayIso } from '../utils/finance';
+import { computeLoanMetrics, formatMoney, getTodayIso } from '../utils/finance';
+
+export interface UnifiedEntrySubmitPayload {
+  mode: UnifiedEntryMode;
+  date: string;
+  currency: Currency;
+  accountId: string;
+  toAccountId?: string;
+  categoryId?: string;
+  amount: number;
+  description: string;
+  notes?: string;
+  // Reference details for Loan / Investment auto-sync
+  refId?: string; // '__new__' or existing loan/investment ID
+  refName?: string; // new person name or new investment name
+  organization?: string;
+  investmentCategory?: string;
+  dueDate?: string;
+  noAccountImpact?: boolean;
+}
 
 interface TransactionFormViewProps {
   accounts: Account[];
   categories: Category[];
+  loans: Loan[];
+  investments: Investment[];
   defaultCurrency: Currency;
-  initialType: TransactionType;
+  language: Language;
+  initialMode: UnifiedEntryMode;
+  initialRefId?: string;
   editingTransaction: Transaction | null;
   t: Translations;
-  onSave: (tx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>, editingId?: string) => void;
+  onSaveStandard: (tx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>, editingId?: string) => void;
+  onSaveUnified: (payload: UnifiedEntrySubmitPayload) => void;
   onCancelEdit: () => void;
   onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
 
+const INVESTMENT_CATEGORIES = ['Agriculture', 'Business', 'Land', 'Real Estate', 'Fixed Deposit', 'Partnership', 'Other'];
+
+const MODE_LABELS: Record<UnifiedEntryMode, { en: string; bn: string }> = {
+  income: { en: 'Income', bn: 'আয়' },
+  expense: { en: 'Expense', bn: 'ব্যয়' },
+  transfer: { en: 'Transfer', bn: 'ট্রান্সফার' },
+  loan_given: { en: 'Loan Given', bn: 'লোন দেয়া' },
+  loan_taken: { en: 'Loan Taken', bn: 'লোন নেয়া' },
+  loan_repay: { en: 'Loan Repay', bn: 'লোন পরিশোধ' },
+  inv_principal: { en: 'Invest', bn: 'বিনিয়োগ' },
+  inv_return: { en: 'Capital Return', bn: 'মূলধন ফেরত' },
+  inv_profit: { en: 'Profit', bn: 'বিনিয়োগ লাভ' },
+  inv_loss: { en: 'Loss', bn: 'বিনিয়োগ লস' },
+};
+
 export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   accounts,
   categories,
+  loans,
+  investments,
   defaultCurrency,
-  initialType,
+  language,
+  initialMode,
+  initialRefId,
   editingTransaction,
   t,
-  onSave,
+  onSaveStandard,
+  onSaveUnified,
   onCancelEdit,
   onNotify,
 }) => {
-  const [type, setType] = useState<TransactionType>(initialType);
+  const isBn = language === 'bn';
+  const [mode, setMode] = useState<UnifiedEntryMode>(editingTransaction ? editingTransaction.type : initialMode);
   const [date, setDate] = useState<string>(getTodayIso());
   const [currency, setCurrency] = useState<Currency>(defaultCurrency);
   const [accountId, setAccountId] = useState<string>('');
@@ -44,44 +102,83 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const [notes, setNotes] = useState<string>('');
   const [error, setError] = useState<string>('');
 
+  // Unified Loan / Investment reference state
+  const [selectedRefId, setSelectedRefId] = useState<string>('__new__');
+  const [newRefName, setNewRefName] = useState<string>('');
+  const [organization, setOrganization] = useState<string>('');
+  const [invCategory, setInvCategory] = useState<string>('Business');
+  const [dueDate, setDueDate] = useState<string>('');
+  const [noAccountImpact, setNoAccountImpact] = useState<boolean>(false);
+
+  const isLoanMode = mode === 'loan_given' || mode === 'loan_taken' || mode === 'loan_repay';
+  const isInvMode = mode === 'inv_principal' || mode === 'inv_return' || mode === 'inv_profit' || mode === 'inv_loss';
+
   const matchingAccounts = useMemo(
     () => accounts.filter((a) => a.currency === currency),
     [accounts, currency]
   );
 
-  const matchingCategories = useMemo(
-    () =>
-      type === 'transfer'
-        ? []
-        : categories.filter((c) => c.type === type),
-    [categories, type]
+  const matchingLoans = useMemo(() => {
+    if (mode === 'loan_given') return loans.filter((l) => l.currency === currency && l.direction === 'given');
+    if (mode === 'loan_taken') return loans.filter((l) => l.currency === currency && l.direction === 'taken');
+    return loans.filter((l) => l.currency === currency && computeLoanMetrics(l).remaining > 0.0001);
+  }, [loans, currency, mode]);
+
+  const matchingInvestments = useMemo(
+    () => investments.filter((i) => i.currency === currency),
+    [investments, currency]
   );
 
-  const selectedCategory = categories.find((c) => c.id === categoryId);
-  const isRemittanceCategory =
-    selectedCategory?.name.toLowerCase().includes('remittance') ?? false;
+  const matchingCategories = useMemo(() => {
+    if (mode === 'income') return categories.filter((c) => c.type === 'income');
+    if (mode === 'expense') return categories.filter((c) => c.type === 'expense');
+    return [];
+  }, [categories, mode]);
 
-  const resetFormFields = (nextType: TransactionType = type, nextCurrency: Currency = defaultCurrency) => {
+  const selectedLoan = loans.find((l) => l.id === selectedRefId);
+  const selectedInv = investments.find((i) => i.id === selectedRefId);
+  const selectedAccount = accounts.find((a) => a.id === accountId);
+  const selectedToAccount = accounts.find((a) => a.id === toAccountId);
+  const selectedCategory = categories.find((c) => c.id === categoryId);
+
+  const isRemittanceCategory =
+    mode !== 'transfer' && (selectedCategory?.name.toLowerCase().includes('remittance') ?? false);
+
+  const resetFormFields = (nextMode: UnifiedEntryMode = mode, nextCurrency: Currency = currency) => {
     setDate(getTodayIso());
     setCurrency(nextCurrency);
     const sameCurrAccs = accounts.filter((a) => a.currency === nextCurrency);
     setAccountId(sameCurrAccs[0]?.id ?? '');
     setToAccountId(sameCurrAccs[1]?.id ?? '');
-    const nextCats =
-      nextType === 'transfer'
-        ? []
-        : categories.filter((c) => c.type === nextType);
-    setCategoryId(nextCats[0]?.id ?? '');
+    if (nextMode === 'income' || nextMode === 'expense') {
+      const nextCats = categories.filter((c) => c.type === nextMode);
+      setCategoryId(nextCats[0]?.id ?? '');
+    } else {
+      setCategoryId('');
+    }
     setAmount('');
     setDescription('');
     setNotes('');
+    setNewRefName('');
+    setOrganization('');
+    setDueDate('');
+    setNoAccountImpact(false);
     setError('');
+    if (nextMode === 'loan_repay') {
+      const firstOpen = loans.find((l) => l.currency === nextCurrency && computeLoanMetrics(l).remaining > 0.0001);
+      setSelectedRefId(firstOpen?.id ?? '');
+    } else if (nextMode === 'inv_return' || nextMode === 'inv_profit' || nextMode === 'inv_loss') {
+      const firstInv = investments.find((i) => i.currency === nextCurrency);
+      setSelectedRefId(firstInv?.id ?? '');
+    } else {
+      setSelectedRefId('__new__');
+    }
   };
 
-  // Populate when editing or changing initialType
+  // Sync when editing or navigated from Quick Actions / Loans / Investments
   useEffect(() => {
     if (editingTransaction) {
-      setType(editingTransaction.type);
+      setMode(editingTransaction.type);
       setDate(editingTransaction.date);
       setCurrency(editingTransaction.currency);
       setAccountId(editingTransaction.accountId);
@@ -91,37 +188,132 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       setDescription(editingTransaction.description);
       setNotes(editingTransaction.notes ?? '');
       setError('');
-    } else {
-      setType(initialType);
-      resetFormFields(initialType, defaultCurrency);
+      return;
+    }
+
+    let nextCurrency = defaultCurrency;
+    if (initialRefId) {
+      const foundLoan = loans.find((l) => l.id === initialRefId);
+      const foundInv = investments.find((i) => i.id === initialRefId);
+      if (foundLoan) nextCurrency = foundLoan.currency;
+      else if (foundInv) nextCurrency = foundInv.currency;
+    }
+
+    setMode(initialMode);
+    resetFormFields(initialMode, nextCurrency);
+    if (initialRefId) {
+      setSelectedRefId(initialRefId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editingTransaction, initialType]);
+  }, [editingTransaction, initialMode, initialRefId]);
 
-  // Keep account dropdowns valid when currency changes
+  // Keep accounts valid when currency changes
   useEffect(() => {
     const valid = matchingAccounts.some((a) => a.id === accountId);
-    if (!valid) {
-      setAccountId(matchingAccounts[0]?.id ?? '');
-    }
-    if (type === 'transfer') {
-      const toValid = matchingAccounts.some((a) => a.id === toAccountId && a.id !== accountId);
+    const nextPrimary = valid ? accountId : matchingAccounts[0]?.id ?? '';
+    if (!valid) setAccountId(nextPrimary);
+    if (mode === 'transfer') {
+      const toValid = matchingAccounts.some((a) => a.id === toAccountId && a.id !== nextPrimary);
       if (!toValid) {
-        const alt = matchingAccounts.find((a) => a.id !== (valid ? accountId : matchingAccounts[0]?.id));
+        const alt = matchingAccounts.find((a) => a.id !== nextPrimary);
         setToAccountId(alt?.id ?? '');
       }
     }
-  }, [currency, matchingAccounts, accountId, toAccountId, type]);
+  }, [currency, matchingAccounts, accountId, toAccountId, mode]);
 
-  // Keep category valid when switching income/expense
+  // Keep category valid for income/expense
   useEffect(() => {
-    if (type !== 'transfer') {
-      const valid = matchingCategories.some((c) => c.id === categoryId);
-      if (!valid) {
+    if (mode === 'income' || mode === 'expense') {
+      if (!matchingCategories.some((c) => c.id === categoryId)) {
         setCategoryId(matchingCategories[0]?.id ?? '');
       }
     }
-  }, [type, matchingCategories, categoryId]);
+  }, [mode, matchingCategories, categoryId]);
+
+  // Keep reference selector valid when switching modes or currency
+  useEffect(() => {
+    if (editingTransaction) return;
+    if (mode === 'loan_repay') {
+      if (!matchingLoans.some((l) => l.id === selectedRefId)) {
+        setSelectedRefId(matchingLoans[0]?.id ?? '');
+      }
+    } else if (mode === 'inv_return' || mode === 'inv_profit' || mode === 'inv_loss') {
+      if (!matchingInvestments.some((i) => i.id === selectedRefId)) {
+        setSelectedRefId(matchingInvestments[0]?.id ?? '');
+      }
+    } else if (mode === 'loan_given' || mode === 'loan_taken') {
+      if (selectedRefId !== '__new__' && !matchingLoans.some((l) => l.id === selectedRefId)) {
+        setSelectedRefId('__new__');
+      }
+    } else if (mode === 'inv_principal') {
+      if (selectedRefId !== '__new__' && !matchingInvestments.some((i) => i.id === selectedRefId)) {
+        setSelectedRefId('__new__');
+      }
+    }
+  }, [mode, matchingLoans, matchingInvestments, selectedRefId, editingTransaction]);
+
+  // Auto-select matching default category when switching to a linked mode
+  const resolveDefaultCategoryId = (nextMode: UnifiedEntryMode): string | undefined => {
+    const keywordMap: Partial<Record<UnifiedEntryMode, string>> = {
+      loan_given: 'loan given',
+      loan_taken: 'loan taken',
+      loan_repay: selectedLoan?.direction === 'given' ? 'loan repayment received' : 'loan repayment',
+      inv_principal: 'investment',
+      inv_return: 'investment return',
+      inv_profit: 'investment profit',
+      inv_loss: 'investment loss',
+    };
+    const kw = keywordMap[nextMode];
+    if (!kw) return undefined;
+    return categories.find((c) => c.name.toLowerCase().includes(kw))?.id;
+  };
+
+  // Flow preview text ("কোন একাউন্ট থেকে কোথায়")
+  const flowPreview = useMemo(() => {
+    const accName = selectedAccount?.name ?? (isBn ? 'একাউন্ট' : 'Account');
+    const toName = selectedToAccount?.name ?? (isBn ? 'গন্তব্য একাউন্ট' : 'Account');
+    switch (mode) {
+      case 'income':
+        return `${selectedCategory?.name ?? (isBn ? 'আয়ের খাত' : 'Income')} → ${accName} (+)`;
+      case 'expense':
+        return `${accName} (-) → ${selectedCategory?.name ?? (isBn ? 'ব্যয়ের খাত' : 'Expense')}`;
+      case 'transfer':
+        return `${accName} (-) → ${toName} (+)`;
+      case 'loan_given': {
+        const who = selectedRefId === '__new__' ? newRefName.trim() || (isBn ? 'ব্যক্তির নাম' : 'Person') : selectedLoan?.counterparty ?? '';
+        return `${accName} (-) → ${who} (${isBn ? 'পাওনা লোনে যোগ হবে' : 'Auto-added to Lent Loans'})`;
+      }
+      case 'loan_taken': {
+        const who = selectedRefId === '__new__' ? newRefName.trim() || (isBn ? 'ব্যক্তির নাম' : 'Lender') : selectedLoan?.counterparty ?? '';
+        return `${who} (${isBn ? 'দেনা লোনে যোগ হবে' : 'Auto-added to Borrowed Loans'}) → ${accName} (+)`;
+      }
+      case 'loan_repay': {
+        if (!selectedLoan) return isBn ? 'একটি চালু লোন নির্বাচন করুন' : 'Select an active loan';
+        if (selectedLoan.direction === 'given') {
+          return `${selectedLoan.counterparty} (${isBn ? 'বকেয়া কমবে' : 'Reduces receivable'}) → ${accName} (+)`;
+        }
+        return `${accName} (-) → ${selectedLoan.counterparty} (${isBn ? 'দেনা কমবে' : 'Reduces payable'})`;
+      }
+      case 'inv_principal': {
+        const what = selectedRefId === '__new__' ? newRefName.trim() || (isBn ? 'বিনিয়োগের নাম' : 'Investment') : selectedInv?.name ?? '';
+        return `${accName} (-) → ${what} (${isBn ? 'বিনিয়োগ মূলধনে যোগ হবে' : 'Auto-added to Investments'})`;
+      }
+      case 'inv_return': {
+        const what = selectedInv?.name ?? (isBn ? 'বিনিয়োগ' : 'Investment');
+        return `${what} (${isBn ? 'প্রাপ্য মূলধন কমবে' : 'Reduces receivable'}) → ${accName} (+)`;
+      }
+      case 'inv_profit': {
+        const what = selectedInv?.name ?? (isBn ? 'বিনিয়োগ' : 'Investment');
+        return `${what} (${isBn ? 'মুনাফায় যোগ হবে' : 'Added to Profit'}) → ${accName} (+)`;
+      }
+      case 'inv_loss': {
+        const what = selectedInv?.name ?? (isBn ? 'বিনিয়োগ' : 'Investment');
+        return noAccountImpact
+          ? `${what} (${isBn ? 'শুধু বিনিয়োগ ব্যালেন্স/লসে যোগ হবে, ব্যাংক অপরিবর্তিত' : 'Updates Investment Loss only, bank untouched'})`
+          : `${accName} (-) → ${what} (${isBn ? 'বিনিয়োগ লসে যোগ হবে' : 'Auto-added to Investment Loss'})`;
+      }
+    }
+  }, [mode, selectedAccount, selectedToAccount, selectedCategory, selectedLoan, selectedInv, selectedRefId, newRefName, noAccountImpact, isBn]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -135,56 +327,192 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
 
     const fromAcc = accounts.find((a) => a.id === accountId);
     if (!fromAcc) {
-      setError('Please select a valid account.');
+      setError(isBn ? 'সঠিক একটি একাউন্ট নির্বাচন করুন।' : 'Please select a valid account.');
       return;
     }
-
     if (fromAcc.currency !== currency) {
       setError(t.form.sameCurrencyError);
       return;
     }
 
-    if (type === 'transfer') {
-      const toAcc = accounts.find((a) => a.id === toAccountId);
-      if (!toAcc || toAcc.id === fromAcc.id) {
-        setError(t.form.sameAccountError);
-        return;
+    const rounded = Math.round(parsedAmount * 100) / 100;
+
+    // Editing an existing standard transaction
+    if (editingTransaction) {
+      if (mode === 'transfer') {
+        const toAcc = accounts.find((a) => a.id === toAccountId);
+        if (!toAcc || toAcc.id === fromAcc.id) {
+          setError(t.form.sameAccountError);
+          return;
+        }
+        if (toAcc.currency !== fromAcc.currency) {
+          setError(t.form.sameCurrencyError);
+          return;
+        }
       }
-      if (toAcc.currency !== fromAcc.currency) {
-        setError(t.form.sameCurrencyError);
-        return;
-      }
+      const fallbackDesc =
+        mode === 'transfer'
+          ? `${fromAcc.name} → ${accounts.find((a) => a.id === toAccountId)?.name ?? ''}`
+          : selectedCategory?.name ?? (mode === 'income' ? t.actions.income : t.actions.expense);
+
+      onSaveStandard(
+        {
+          type: mode === 'income' || mode === 'transfer' ? mode : 'expense',
+          date: date || getTodayIso(),
+          currency,
+          accountId: fromAcc.id,
+          toAccountId: mode === 'transfer' ? toAccountId : undefined,
+          categoryId: mode === 'transfer' ? undefined : categoryId || undefined,
+          amount: rounded,
+          description: description.trim() || fallbackDesc,
+          notes: notes.trim() || undefined,
+        },
+        editingTransaction.id
+      );
+      resetFormFields(mode, currency);
+      return;
     }
 
-    const fallbackDesc =
-      type === 'transfer'
-        ? `${fromAcc.name} → ${accounts.find((a) => a.id === toAccountId)?.name ?? ''}`
-        : selectedCategory?.name ?? (type === 'income' ? t.actions.income : t.actions.expense);
+    // Standard Income / Expense / Transfer
+    if (mode === 'income' || mode === 'expense' || mode === 'transfer') {
+      if (mode === 'transfer') {
+        const toAcc = accounts.find((a) => a.id === toAccountId);
+        if (!toAcc || toAcc.id === fromAcc.id) {
+          setError(t.form.sameAccountError);
+          return;
+        }
+        if (toAcc.currency !== fromAcc.currency) {
+          setError(t.form.sameCurrencyError);
+          return;
+        }
+      }
+      const fallbackDesc =
+        mode === 'transfer'
+          ? `${fromAcc.name} → ${accounts.find((a) => a.id === toAccountId)?.name ?? ''}`
+          : selectedCategory?.name ?? (mode === 'income' ? t.actions.income : t.actions.expense);
 
-    onSave(
-      {
-        type,
+      onSaveStandard({
+        type: mode,
         date: date || getTodayIso(),
         currency,
         accountId: fromAcc.id,
-        toAccountId: type === 'transfer' ? toAccountId : undefined,
-        categoryId: type === 'transfer' ? undefined : categoryId || undefined,
-        amount: Math.round(parsedAmount * 100) / 100,
+        toAccountId: mode === 'transfer' ? toAccountId : undefined,
+        categoryId: mode === 'transfer' ? undefined : categoryId || undefined,
+        amount: rounded,
         description: description.trim() || fallbackDesc,
         notes: notes.trim() || undefined,
-      },
-      editingTransaction?.id
-    );
+      });
+      resetFormFields(mode, currency);
+      return;
+    }
 
-    // Clear all fields and reset cleanly for next entry
-    resetFormFields(type, currency);
+    // Linked Loan modes
+    if (mode === 'loan_given' || mode === 'loan_taken') {
+      if (selectedRefId === '__new__' && !newRefName.trim()) {
+        setError(isBn ? 'ব্যক্তির নাম লিখুন (যাকে লোন দিচ্ছেন / যার কাছ থেকে নিচ্ছেন)।' : 'Please enter the person or lender name.');
+        return;
+      }
+      const refNameFinal = selectedRefId === '__new__' ? newRefName.trim() : selectedLoan?.counterparty ?? '';
+      onSaveUnified({
+        mode,
+        date: date || getTodayIso(),
+        currency,
+        accountId: fromAcc.id,
+        categoryId: resolveDefaultCategoryId(mode),
+        amount: rounded,
+        description:
+          description.trim() ||
+          (mode === 'loan_given' ? `Loan given to ${refNameFinal}` : `Loan taken from ${refNameFinal}`),
+        notes: notes.trim() || undefined,
+        refId: selectedRefId,
+        refName: refNameFinal,
+        dueDate: dueDate || undefined,
+      });
+      resetFormFields(mode, currency);
+      return;
+    }
+
+    if (mode === 'loan_repay') {
+      if (!selectedLoan) {
+        setError(isBn ? 'পরিশোধের জন্য একটি চালু লোন নির্বাচন করুন।' : 'Please select an active loan to repay.');
+        return;
+      }
+      onSaveUnified({
+        mode,
+        date: date || getTodayIso(),
+        currency,
+        accountId: fromAcc.id,
+        categoryId: resolveDefaultCategoryId(mode),
+        amount: rounded,
+        description:
+          description.trim() ||
+          (selectedLoan.direction === 'given'
+            ? `Loan repayment from ${selectedLoan.counterparty}`
+            : `Loan repayment to ${selectedLoan.counterparty}`),
+        notes: notes.trim() || undefined,
+        refId: selectedLoan.id,
+        refName: selectedLoan.counterparty,
+      });
+      resetFormFields(mode, currency);
+      return;
+    }
+
+    // Linked Investment modes
+    if (mode === 'inv_principal') {
+      if (selectedRefId === '__new__' && !newRefName.trim()) {
+        setError(isBn ? 'বিনিয়োগের নাম লিখুন।' : 'Please enter the investment name.');
+        return;
+      }
+      const refNameFinal = selectedRefId === '__new__' ? newRefName.trim() : selectedInv?.name ?? '';
+      onSaveUnified({
+        mode,
+        date: date || getTodayIso(),
+        currency,
+        accountId: fromAcc.id,
+        categoryId: resolveDefaultCategoryId(mode),
+        amount: rounded,
+        description: description.trim() || `Investment in ${refNameFinal}`,
+        notes: notes.trim() || undefined,
+        refId: selectedRefId,
+        refName: refNameFinal,
+        organization: organization.trim() || undefined,
+        investmentCategory: invCategory,
+      });
+      resetFormFields(mode, currency);
+      return;
+    }
+
+    if (mode === 'inv_return' || mode === 'inv_profit' || mode === 'inv_loss') {
+      if (!selectedInv) {
+        setError(isBn ? 'একটি বিনিয়োগ রেফারেন্স নির্বাচন করুন।' : 'Please select an investment reference.');
+        return;
+      }
+      const defaultDesc =
+        mode === 'inv_return'
+          ? `Principal return · ${selectedInv.name}`
+          : mode === 'inv_profit'
+            ? `Profit · ${selectedInv.name}`
+            : `Loss · ${selectedInv.name}`;
+      onSaveUnified({
+        mode,
+        date: date || getTodayIso(),
+        currency,
+        accountId: fromAcc.id,
+        categoryId: resolveDefaultCategoryId(mode),
+        amount: rounded,
+        description: description.trim() || defaultDesc,
+        notes: notes.trim() || undefined,
+        refId: selectedInv.id,
+        refName: selectedInv.name,
+        noAccountImpact: mode === 'inv_loss' ? noAccountImpact : false,
+      });
+      resetFormFields(mode, currency);
+    }
   };
 
   const handleManualReset = () => {
-    if (editingTransaction) {
-      onCancelEdit();
-    }
-    resetFormFields(type, defaultCurrency);
+    if (editingTransaction) onCancelEdit();
+    resetFormFields(mode, defaultCurrency);
     onNotify(t.messages.formReset, 'info');
   };
 
@@ -192,51 +520,120 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     'min-h-[46px] w-full rounded-xl border border-neutral-200 bg-white px-3.5 text-sm text-neutral-900 outline-none transition-colors focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100 dark:focus:border-emerald-500';
   const labelClass = 'mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300';
 
+  const accountFieldLabel =
+    mode === 'transfer'
+      ? `${t.form.fromAccount} (${currency})`
+      : mode === 'income' || mode === 'loan_taken' || mode === 'inv_return' || mode === 'inv_profit'
+        ? isBn
+          ? `যে একাউন্টে ঢুকবে (${currency})`
+          : `To Account (${currency})`
+        : mode === 'loan_repay'
+          ? selectedLoan?.direction === 'given'
+            ? isBn
+              ? `যে একাউন্টে ফেরত আসবে (${currency})`
+              : `Received Into Account (${currency})`
+            : isBn
+              ? `যে একাউন্ট থেকে পরিশোধ (${currency})`
+              : `Paid From Account (${currency})`
+          : mode === 'inv_loss'
+            ? isBn
+              ? `একাউন্ট (যদি নগদ কাটা যায়) (${currency})`
+              : `Account (If cash deducted) (${currency})`
+            : isBn
+              ? `যে একাউন্ট থেকে যাবে (${currency})`
+              : `From Account (${currency})`;
+
+  const coreModes: Array<{ id: UnifiedEntryMode; icon: React.FC<{ className?: string }>; activeCls: string }> = [
+    { id: 'income', icon: ArrowDownLeft, activeCls: 'bg-emerald-700 text-white dark:bg-emerald-600' },
+    { id: 'expense', icon: ArrowUpRight, activeCls: 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900' },
+    { id: 'transfer', icon: ArrowLeftRight, activeCls: 'bg-sky-700 text-white dark:bg-sky-600' },
+  ];
+
+  const linkedModes: Array<{ id: UnifiedEntryMode; icon: React.FC<{ className?: string }>; activeCls: string }> = [
+    { id: 'loan_given', icon: HandCoins, activeCls: 'bg-amber-600 text-white dark:bg-amber-500' },
+    { id: 'loan_taken', icon: HandCoins, activeCls: 'bg-amber-700 text-white dark:bg-amber-600' },
+    { id: 'loan_repay', icon: ArrowDownLeft, activeCls: 'bg-emerald-700 text-white dark:bg-emerald-600' },
+    { id: 'inv_principal', icon: TrendingUp, activeCls: 'bg-sky-700 text-white dark:bg-sky-600' },
+    { id: 'inv_return', icon: ArrowDownLeft, activeCls: 'bg-sky-600 text-white dark:bg-sky-500' },
+    { id: 'inv_profit', icon: TrendingUp, activeCls: 'bg-emerald-700 text-white dark:bg-emerald-600' },
+    { id: 'inv_loss', icon: TrendingDown, activeCls: 'bg-rose-600 text-white dark:bg-rose-600' },
+  ];
+
   return (
     <div className="animate-rf-in mx-auto max-w-2xl space-y-5 pb-8">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-50">
-          {editingTransaction ? t.form.editingTransaction : t.form.newEntry}
+          {editingTransaction
+            ? t.form.editingTransaction
+            : isBn
+              ? 'এক পেজে সব লেনদেন'
+              : 'Unified Entry Hub'}
         </h1>
         <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-          {t.dashboard.independentNotice}
+          {isBn
+            ? 'আয়, ব্যয়, ট্রান্সফার, লোন, বিনিয়োগ, লাভ ও লস—সব এখানে যোগ করলেই সংশ্লিষ্ট পেজ ও একাউন্টে অটো যোগ-বিয়োগ হবে।'
+            : 'Enter income, expense, transfer, loans, investments, profit, or loss in one place—linked pages update automatically.'}
         </p>
       </div>
 
-      {/* Type segmented control */}
-      <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-neutral-200/70 p-1.5 dark:bg-neutral-800/80">
-        {(
-          [
-            { id: 'income', label: t.actions.income, icon: ArrowDownLeft },
-            { id: 'expense', label: t.actions.expense, icon: ArrowUpRight },
-            { id: 'transfer', label: t.actions.transfer, icon: ArrowLeftRight },
-          ] as const
-        ).map((item) => {
-          const Icon = item.icon;
-          const active = type === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                setType(item.id);
-                setError('');
-              }}
-              className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-2 text-sm font-semibold transition-colors whitespace-nowrap ${
-                active
-                  ? item.id === 'income'
-                    ? 'bg-emerald-700 text-white shadow-xs dark:bg-emerald-600'
-                    : item.id === 'transfer'
-                      ? 'bg-sky-700 text-white shadow-xs dark:bg-sky-600'
-                      : 'bg-neutral-900 text-white shadow-xs dark:bg-neutral-100 dark:text-neutral-900'
-                  : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white'
-              }`}
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
+      {/* Core type selector */}
+      <div className="space-y-2.5">
+        <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-neutral-200/70 p-1.5 dark:bg-neutral-800/80">
+          {coreModes.map((item) => {
+            const Icon = item.icon;
+            const active = mode === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setMode(item.id);
+                  setError('');
+                }}
+                className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold transition-colors whitespace-nowrap sm:text-sm ${
+                  active ? `${item.activeCls} shadow-xs` : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{isBn ? MODE_LABELS[item.id].bn : MODE_LABELS[item.id].en}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Linked Loan & Investment selector (hidden when editing a legacy plain tx) */}
+        {!editingTransaction && (
+          <div className="rounded-2xl border border-neutral-200 bg-white p-2 dark:border-neutral-800 dark:bg-[#121D18]">
+            <p className="mb-1.5 px-1.5 text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
+              {isBn ? 'লোন ও বিনিয়োগ (অটো সিঙ্ক)' : 'Loans & Investments (Auto-Sync)'}
+            </p>
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              {linkedModes.map((item) => {
+                const Icon = item.icon;
+                const active = mode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setMode(item.id);
+                      setError('');
+                      setNoAccountImpact(false);
+                    }}
+                    className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? `${item.activeCls} shadow-xs`
+                        : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200/70 dark:bg-neutral-800/80 dark:text-neutral-300 dark:hover:bg-neutral-700'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{isBn ? MODE_LABELS[item.id].bn : MODE_LABELS[item.id].en}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Form card */}
@@ -244,16 +641,22 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         onSubmit={handleSubmit}
         className="space-y-5 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18] sm:p-6"
       >
+        {/* Live flow preview strip */}
+        <div className="flex items-start gap-2.5 rounded-xl bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
+          <ArrowRight className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>{flowPreview}</span>
+        </div>
+
         {/* Helpful currency/transfer notes */}
-        {type === 'transfer' && (
-          <div className="flex items-start gap-2.5 rounded-xl bg-sky-50 px-3.5 py-3 text-xs leading-relaxed text-sky-900 dark:bg-sky-950/50 dark:text-sky-200">
+        {mode === 'transfer' && (
+          <div className="flex items-start gap-2.5 rounded-xl bg-sky-50 px-3.5 py-2.5 text-xs leading-relaxed text-sky-900 dark:bg-sky-950/50 dark:text-sky-200">
             <Info className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{t.form.transferRuleHint}</span>
           </div>
         )}
 
-        {type !== 'transfer' && isRemittanceCategory && (
-          <div className="flex items-start gap-2.5 rounded-xl bg-emerald-50 px-3.5 py-3 text-xs leading-relaxed text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
+        {isRemittanceCategory && (
+          <div className="flex items-start gap-2.5 rounded-xl bg-emerald-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
             <Info className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{t.form.remittanceHint}</span>
           </div>
@@ -296,8 +699,8 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           </div>
         </div>
 
-        {/* Account pickers */}
-        {type === 'transfer' ? (
+        {/* Account & Category / Reference selectors */}
+        {mode === 'transfer' ? (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="tx-from-account" className={labelClass}>
@@ -317,7 +720,6 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                 ))}
               </select>
             </div>
-
             <div>
               <label htmlFor="tx-to-account" className={labelClass}>
                 {t.form.toAccount} ({currency})
@@ -343,13 +745,14 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="tx-account" className={labelClass}>
-                {t.form.account} ({currency})
+                {accountFieldLabel}
               </label>
               <select
                 id="tx-account"
                 value={accountId}
                 onChange={(e) => setAccountId(e.target.value)}
                 className={inputClass}
+                disabled={mode === 'inv_loss' && noAccountImpact}
                 required
               >
                 {matchingAccounts.map((acc) => (
@@ -360,26 +763,221 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
               </select>
             </div>
 
+            {(mode === 'income' || mode === 'expense') && (
+              <div>
+                <label htmlFor="tx-category" className={labelClass}>
+                  {t.form.category}
+                </label>
+                <select
+                  id="tx-category"
+                  value={categoryId}
+                  onChange={(e) => setCategoryId(e.target.value)}
+                  className={inputClass}
+                  required
+                >
+                  {matchingCategories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* Loan reference picker */}
+            {isLoanMode && (
+              <div>
+                <label htmlFor="tx-loan-ref" className={labelClass}>
+                  {isBn ? 'লোন রেফারেন্স (ব্যক্তি)' : 'Loan Reference (Person)'}
+                </label>
+                <select
+                  id="tx-loan-ref"
+                  value={selectedRefId}
+                  onChange={(e) => setSelectedRefId(e.target.value)}
+                  className={inputClass}
+                  required={mode === 'loan_repay'}
+                >
+                  {(mode === 'loan_given' || mode === 'loan_taken') && (
+                    <option value="__new__">
+                      {isBn ? '+ নতুন ব্যক্তি যোগ করুন' : '+ Add New Person / Loan'}
+                    </option>
+                  )}
+                  {mode === 'loan_repay' && matchingLoans.length === 0 && (
+                    <option value="">{isBn ? 'কোনো চালু লোন নেই' : 'No active loans in ' + currency}</option>
+                  )}
+                  {matchingLoans.map((l) => {
+                    const m = computeLoanMetrics(l);
+                    const dirTag = l.direction === 'given' ? (isBn ? 'পাওনা' : 'Lent') : isBn ? 'দেনা' : 'Borrowed';
+                    return (
+                      <option key={l.id} value={l.id}>
+                        {l.counterparty} ({dirTag} · {formatMoney(m.remaining, l.currency)} left)
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            )}
+
+            {/* Investment reference picker */}
+            {isInvMode && (
+              <div>
+                <label htmlFor="tx-inv-ref" className={labelClass}>
+                  {isBn ? 'বিনিয়োগ রেফারেন্স' : 'Investment Reference'}
+                </label>
+                <select
+                  id="tx-inv-ref"
+                  value={selectedRefId}
+                  onChange={(e) => setSelectedRefId(e.target.value)}
+                  className={inputClass}
+                  required={mode !== 'inv_principal'}
+                >
+                  {mode === 'inv_principal' && (
+                    <option value="__new__">
+                      {isBn ? '+ নতুন বিনিয়োগ যোগ করুন' : '+ Add New Investment'}
+                    </option>
+                  )}
+                  {mode !== 'inv_principal' && matchingInvestments.length === 0 && (
+                    <option value="">{isBn ? 'কোনো বিনিয়োগ নেই' : 'No investments in ' + currency}</option>
+                  )}
+                  {matchingInvestments.map((i) => (
+                    <option key={i.id} value={i.id}>
+                      {i.name} ({formatMoney(i.principalAmount, i.currency)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* New Loan extra fields */}
+        {(mode === 'loan_given' || mode === 'loan_taken') && selectedRefId === '__new__' && (
+          <div className="grid grid-cols-1 gap-4 rounded-xl bg-neutral-50 p-4 dark:bg-[#0D1612] sm:grid-cols-2">
             <div>
-              <label htmlFor="tx-category" className={labelClass}>
-                {t.form.category}
+              <label htmlFor="loan-person" className={labelClass}>
+                {t.loans.counterparty}
               </label>
-              <select
-                id="tx-category"
-                value={categoryId}
-                onChange={(e) => setCategoryId(e.target.value)}
+              <input
+                id="loan-person"
+                type="text"
+                value={newRefName}
+                onChange={(e) => setNewRefName(e.target.value)}
+                placeholder={isBn ? 'যেমন: কামরুল হাসান' : 'e.g. Kamrul Hasan'}
                 className={inputClass}
                 required
+              />
+            </div>
+            <div>
+              <label htmlFor="loan-due" className={labelClass}>
+                {t.loans.dueDate}
+              </label>
+              <input
+                id="loan-due"
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className={`${inputClass} font-mono`}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* New Investment extra fields */}
+        {mode === 'inv_principal' && selectedRefId === '__new__' && (
+          <div className="grid grid-cols-1 gap-4 rounded-xl bg-neutral-50 p-4 dark:bg-[#0D1612] sm:grid-cols-3">
+            <div>
+              <label htmlFor="inv-name" className={labelClass}>
+                {t.investments.name}
+              </label>
+              <input
+                id="inv-name"
+                type="text"
+                value={newRefName}
+                onChange={(e) => setNewRefName(e.target.value)}
+                placeholder={isBn ? 'যেমন: জমি লিজ' : 'e.g. Retail Shop'}
+                className={inputClass}
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="inv-org" className={labelClass}>
+                {t.investments.organization}
+              </label>
+              <input
+                id="inv-org"
+                type="text"
+                value={organization}
+                onChange={(e) => setOrganization(e.target.value)}
+                placeholder={isBn ? 'ব্যক্তি / প্রতিষ্ঠান' : 'Partner / Company'}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label htmlFor="inv-cat" className={labelClass}>
+                {t.investments.category}
+              </label>
+              <select
+                id="inv-cat"
+                value={invCategory}
+                onChange={(e) => setInvCategory(e.target.value)}
+                className={inputClass}
               >
-                {matchingCategories.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.name}
+                {INVESTMENT_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
                   </option>
                 ))}
               </select>
             </div>
           </div>
         )}
+
+        {/* Non-cash loss toggle */}
+        {mode === 'inv_loss' && (
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50/70 px-3.5 py-3 text-xs font-medium text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+            <input
+              type="checkbox"
+              checked={noAccountImpact}
+              onChange={(e) => setNoAccountImpact(e.target.checked)}
+              className="h-4 w-4 rounded accent-rose-600"
+            />
+            <span>
+              {isBn
+                ? 'ব্যাংক থেকে টাকা কাটেনি — শুধু বিনিয়োগ মূলধন ও লসে সমন্বয় করুন'
+                : 'Paper / capital loss only (do not deduct from bank account balance)'}
+            </span>
+          </label>
+        )}
+
+        {/* Quick warning hint if user picks Investment/Loan category under plain Expense */}
+        {!editingTransaction &&
+          (mode === 'expense' || mode === 'income') &&
+          selectedCategory &&
+          /loan|investment|বিনিয়োগ|লোন|ঋণ/i.test(selectedCategory.name) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+              <span>
+                {isBn
+                  ? 'লোন বা বিনিয়োগ পেজে অটো যোগ-বিয়োগ করতে উপরের "লোন ও বিনিয়োগ" বাটন নির্বাচন করুন।'
+                  : 'Want this to auto-update your Loans or Investments page?'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const n = selectedCategory.name.toLowerCase();
+                  if (n.includes('profit')) setMode('inv_profit');
+                  else if (n.includes('loss')) setMode('inv_loss');
+                  else if (n.includes('return')) setMode('inv_return');
+                  else if (n.includes('invest')) setMode('inv_principal');
+                  else if (n.includes('taken')) setMode('loan_taken');
+                  else if (n.includes('repay')) setMode('loan_repay');
+                  else setMode('loan_given');
+                }}
+                className="rounded-lg bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-700"
+              >
+                {isBn ? 'অটো সিঙ্কে নিন' : 'Switch to Auto-Sync'}
+              </button>
+            </div>
+          )}
 
         {/* Amount */}
         <div>
@@ -408,13 +1006,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           <input
             id="tx-description"
             type="text"
-            placeholder={
-              type === 'transfer'
-                ? 'e.g. Monthly wallet top up'
-                : type === 'income'
-                  ? 'e.g. Salary deposit'
-                  : 'e.g. Household groceries'
-            }
+            placeholder={isBn ? 'সংক্ষিপ্ত বিবরণ (ঐচ্ছিক)' : 'Optional short description'}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             className={inputClass}
@@ -432,7 +1024,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             className="w-full rounded-xl border border-neutral-200 bg-white px-3.5 py-2.5 text-sm text-neutral-900 outline-none transition-colors focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100 dark:focus:border-emerald-500"
-            placeholder="Optional reference details"
+            placeholder={isBn ? 'রেফারেন্স নোট বা শর্ত' : 'Optional reference details'}
           />
         </div>
 

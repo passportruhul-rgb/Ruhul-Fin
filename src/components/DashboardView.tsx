@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowLeftRight,
@@ -15,9 +15,10 @@ import {
   Account,
   Category,
   CurrencyDisplay,
+  Language,
   NavTab,
   Transaction,
-  TransactionType,
+  UnifiedEntryMode,
 } from '../types/finance';
 import { Translations } from '../i18n/translations';
 import {
@@ -28,17 +29,22 @@ import {
   getCurrentMonthKey,
 } from '../utils/finance';
 import { TransactionRow } from './TransactionRow';
+import { ExportMediaButtons } from './ExportMediaButtons';
+import { sanitizeFilenamePart } from '../utils/exportMedia';
 
 interface DashboardViewProps {
   accounts: Account[];
   categories: Category[];
   transactions: Transaction[];
   currencyDisplay: CurrencyDisplay;
+  language: Language;
+  isDark: boolean;
   t: Translations;
   onNavigate: (tab: NavTab) => void;
-  onQuickAdd: (type: TransactionType) => void;
+  onQuickAdd: (mode: UnifiedEntryMode) => void;
   onEditTransaction: (tx: Transaction) => void;
   onDeleteTransaction: (tx: Transaction) => void;
+  onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -46,12 +52,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   categories,
   transactions,
   currencyDisplay,
+  language,
+  isDark,
   t,
   onNavigate,
   onQuickAdd,
   onEditTransaction,
   onDeleteTransaction,
+  onNotify,
 }) => {
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const accountsRef = useRef<HTMLElement | null>(null);
+  const recentRef = useRef<HTMLElement | null>(null);
+  const accountModalExportRef = useRef<HTMLDivElement | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const currentMonth = getCurrentMonthKey();
 
@@ -106,9 +119,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   return (
-    <div className="animate-rf-in space-y-6 pb-8">
+    <div ref={pageRef} className="animate-rf-in space-y-6 pb-8">
       {/* Intro heading */}
-      <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-50 sm:text-3xl">
             {t.dashboard.greeting}
@@ -117,6 +130,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {t.dashboard.subtitle} · {formatMonthLabel(currentMonth)}
           </p>
         </div>
+
+        <ExportMediaButtons
+          targetRef={pageRef}
+          filenameBase="ruhul-finance-overview"
+          title={language === 'bn' ? 'সার্বিক হিসাব ও ব্যালেন্স' : 'Financial Overview'}
+          isDark={isDark}
+          isBengali={language === 'bn'}
+          onNotify={onNotify}
+        />
       </div>
 
       {/* Dual independent currency balance cards (NEVER combined) */}
@@ -137,22 +159,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
           </div>
 
-          <div className="mt-6 grid grid-cols-3 gap-3 border-t border-white/15 pt-4">
-            <div>
-              <p className="text-xs text-emerald-100/80">{t.dashboard.totalIncome}</p>
-              <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-white sm:text-base">
+          <div className="mt-6 grid grid-cols-3 gap-x-3 gap-y-2 border-t border-white/15 pt-4">
+            <div className="min-w-0">
+              <p className="text-xs leading-snug text-emerald-100/80">{t.dashboard.totalIncome}</p>
+              <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-white sm:text-base">
                 {formatMoney(sarSummary.income, 'SAR', currencyDisplay)}
               </p>
             </div>
-            <div>
-              <p className="text-xs text-emerald-100/80">{t.dashboard.totalExpenses}</p>
-              <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-emerald-50 sm:text-base">
+            <div className="min-w-0">
+              <p className="text-xs leading-snug text-emerald-100/80">{t.dashboard.totalExpenses}</p>
+              <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-emerald-50 sm:text-base">
                 {formatMoney(sarSummary.expenses, 'SAR', currencyDisplay)}
               </p>
             </div>
-            <div>
-              <p className="text-xs text-emerald-100/80">{t.dashboard.totalSavings}</p>
-              <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-emerald-100 sm:text-base">
+            <div className="min-w-0">
+              <p className="text-xs leading-snug text-emerald-100/80">{t.dashboard.totalSavings}</p>
+              <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-emerald-100 sm:text-base">
                 {formatMoney(sarSummary.savings, 'SAR', currencyDisplay)}
               </p>
             </div>
@@ -162,36 +184,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* BDT Card — clean light/dark surface */}
         <div className="rounded-2xl border border-neutral-200 bg-white p-6 text-neutral-900 dark:border-neutral-800 dark:bg-[#121D18] dark:text-neutral-50">
           <div className="flex items-start justify-between gap-4">
-            <div>
-              <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+            <div className="min-w-0">
+              <p className="text-xs font-medium leading-snug text-neutral-500 dark:text-neutral-400">
                 Bangladeshi Taka · {t.dashboard.totalBalance}
               </p>
-              <p className="mt-2 font-mono text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">
+              <p className="mt-2 break-words font-mono text-3xl font-semibold leading-tight tracking-tight tabular-nums sm:text-4xl">
                 {formatMoney(bdtSummary.balance, 'BDT', currencyDisplay)}
               </p>
             </div>
-            <span className="text-xs font-semibold tracking-wide text-emerald-700 dark:text-emerald-400">
+            <span className="shrink-0 text-xs font-semibold tracking-wide text-emerald-700 dark:text-emerald-400">
               BDT
             </span>
           </div>
 
-          <div className="mt-6 grid grid-cols-3 gap-3 border-t border-neutral-100 pt-4 dark:border-neutral-800">
-            <div>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400">{t.dashboard.totalIncome}</p>
-              <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-400 sm:text-base">
+          <div className="mt-6 grid grid-cols-3 gap-x-3 gap-y-2 border-t border-neutral-100 pt-4 dark:border-neutral-800">
+            <div className="min-w-0">
+              <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.dashboard.totalIncome}</p>
+              <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-emerald-700 dark:text-emerald-400 sm:text-base">
                 {formatMoney(bdtSummary.income, 'BDT', currencyDisplay)}
               </p>
             </div>
-            <div>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400">{t.dashboard.totalExpenses}</p>
-              <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-neutral-800 dark:text-neutral-200 sm:text-base">
+            <div className="min-w-0">
+              <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.dashboard.totalExpenses}</p>
+              <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-neutral-800 dark:text-neutral-200 sm:text-base">
                 {formatMoney(bdtSummary.expenses, 'BDT', currencyDisplay)}
               </p>
             </div>
-            <div>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400">{t.dashboard.totalSavings}</p>
+            <div className="min-w-0">
+              <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.dashboard.totalSavings}</p>
               <p
-                className={`mt-1 font-mono text-sm font-semibold tabular-nums sm:text-base ${
+                className={`mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums sm:text-base ${
                   bdtSummary.savings >= 0
                     ? 'text-emerald-700 dark:text-emerald-400'
                     : 'text-rose-600 dark:text-rose-400'
@@ -236,14 +258,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               key: 'loan',
               label: t.actions.loan,
               icon: HandCoins,
-              onClick: () => onNavigate('loans'),
+              onClick: () => onQuickAdd('loan_given'),
               accent: 'text-amber-700 dark:text-amber-400',
             },
             {
               key: 'invest',
               label: t.actions.investment,
               icon: TrendingUp,
-              onClick: () => onNavigate('investments'),
+              onClick: () => onQuickAdd('inv_principal'),
               accent: 'text-emerald-800 dark:text-emerald-300',
             },
           ].map((item) => {
@@ -268,18 +290,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* Main 2-column grid on desktop: Accounts & Wallets + Recent Transactions */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         {/* Accounts & Wallets */}
-        <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18] xl:col-span-5">
-          <div className="mb-4 flex items-center justify-between gap-2">
+        <section ref={accountsRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18] xl:col-span-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
               {t.dashboard.bankAccounts}
             </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('settings')}
-              className="whitespace-nowrap text-xs font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300"
-            >
-              {t.dashboard.manageAccounts}
-            </button>
+            <div data-export-ignore="true" className="flex flex-wrap items-center gap-2">
+              <ExportMediaButtons
+                targetRef={accountsRef}
+                filenameBase="ruhul-finance-accounts"
+                title={t.dashboard.bankAccounts}
+                isDark={isDark}
+                isBengali={language === 'bn'}
+                compact
+                onNotify={onNotify}
+              />
+              <button
+                type="button"
+                onClick={() => onNavigate('settings')}
+                className="whitespace-nowrap text-xs font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300"
+              >
+                {t.dashboard.manageAccounts}
+              </button>
+            </div>
           </div>
 
           <div className="space-y-5">
@@ -368,18 +401,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </section>
 
         {/* Recent Transactions */}
-        <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18] xl:col-span-7">
-          <div className="mb-2 flex items-center justify-between gap-2">
+        <section ref={recentRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18] xl:col-span-7">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
               {t.dashboard.recentTransactions}
             </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('transactions')}
-              className="whitespace-nowrap text-xs font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300"
-            >
-              {t.dashboard.viewAll}
-            </button>
+            <div data-export-ignore="true" className="flex flex-wrap items-center gap-2">
+              <ExportMediaButtons
+                targetRef={recentRef}
+                filenameBase="ruhul-finance-recent-transactions"
+                title={t.dashboard.recentTransactions}
+                isDark={isDark}
+                isBengali={language === 'bn'}
+                compact
+                onNotify={onNotify}
+              />
+              <button
+                type="button"
+                onClick={() => onNavigate('transactions')}
+                className="whitespace-nowrap text-xs font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300"
+              >
+                {t.dashboard.viewAll}
+              </button>
+            </div>
           </div>
 
           {recentTransactions.length === 0 ? (
@@ -431,12 +475,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             className="animate-rf-in flex max-h-[85vh] w-full max-w-xl flex-col rounded-t-3xl border border-neutral-200 bg-white shadow-xl dark:border-neutral-800 dark:bg-[#121D18] sm:rounded-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between border-b border-neutral-100 p-5 dark:border-neutral-800">
-              <div>
+            <div className="flex items-start justify-between gap-3 border-b border-neutral-100 p-5 dark:border-neutral-800">
+              <div className="min-w-0">
                 <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
                   {selectedAccount.currency} · <span className="capitalize">{selectedAccount.type}</span>
                 </p>
-                <h3 className="mt-0.5 text-xl font-bold text-neutral-900 dark:text-neutral-50">
+                <h3 className="mt-0.5 break-words text-xl font-bold text-neutral-900 dark:text-neutral-50">
                   {selectedAccount.name}
                 </h3>
                 <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
@@ -446,18 +490,43 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     currencyDisplay
                   )}
                 </p>
+                <div className="mt-2.5">
+                  <ExportMediaButtons
+                    targetRef={accountModalExportRef}
+                    filenameBase={`account-${sanitizeFilenamePart(selectedAccount.name)}-${selectedAccount.currency}`}
+                    title={`${selectedAccount.name} (${selectedAccount.currency})`}
+                    isDark={isDark}
+                    isBengali={language === 'bn'}
+                    compact
+                    onNotify={onNotify}
+                  />
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedAccountId(null)}
                 aria-label="Close"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-5 py-2">
+            <div ref={accountModalExportRef} className="flex-1 overflow-y-auto px-5 py-2">
+              <div className="mb-2 border-b border-neutral-100 pb-2 text-xs text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
+                <span className="font-semibold text-neutral-800 dark:text-neutral-200">{selectedAccount.name}</span>
+                {' · '}
+                {selectedAccount.currency}
+                {' · '}
+                {t.dashboard.totalBalance}:{' '}
+                <span className="font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {formatMoney(
+                    accountBalances[selectedAccount.id] ?? 0,
+                    selectedAccount.currency,
+                    currencyDisplay
+                  )}
+                </span>
+              </div>
               {selectedAccountTxs.length === 0 ? (
                 <p className="py-10 text-center text-sm text-neutral-500 dark:text-neutral-400">
                   {t.dashboard.noTransactions}

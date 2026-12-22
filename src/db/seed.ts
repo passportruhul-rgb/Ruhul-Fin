@@ -87,6 +87,10 @@ export function createDefaultCategories(): Category[] {
     { id: 'cat-inc-remittance', name: 'Remittance', type: 'income', isDefault: true },
     { id: 'cat-inc-land-rent', name: 'Land Rent', type: 'income', isDefault: true },
     { id: 'cat-inc-land-mortgage', name: 'Land Mortgage Income', type: 'income', isDefault: true },
+    { id: 'cat-inc-inv-profit', name: 'Investment Profit', type: 'income', isDefault: true },
+    { id: 'cat-inc-inv-return', name: 'Investment Return', type: 'income', isDefault: true },
+    { id: 'cat-inc-loan-taken', name: 'Loan Taken', type: 'income', isDefault: true },
+    { id: 'cat-inc-loan-repay', name: 'Loan Repayment Received', type: 'income', isDefault: true },
     { id: 'cat-inc-other', name: 'Other Income', type: 'income', isDefault: true },
 
     // Expense categories
@@ -97,8 +101,10 @@ export function createDefaultCategories(): Category[] {
     { id: 'cat-exp-travel', name: 'Travel', type: 'expense', isDefault: true },
     { id: 'cat-exp-house', name: 'House Maintenance', type: 'expense', isDefault: true },
     { id: 'cat-exp-land', name: 'Land Expenses', type: 'expense', isDefault: true },
+    { id: 'cat-exp-loan-given', name: 'Loan Given', type: 'expense', isDefault: true },
     { id: 'cat-exp-loan', name: 'Loan Repayment', type: 'expense', isDefault: true },
     { id: 'cat-exp-investment', name: 'Investment', type: 'expense', isDefault: true },
+    { id: 'cat-exp-inv-loss', name: 'Investment Loss', type: 'expense', isDefault: true },
     { id: 'cat-exp-remittance', name: 'Remittance', type: 'expense', isDefault: true },
     { id: 'cat-exp-other', name: 'Other Expenses', type: 'expense', isDefault: true },
   ];

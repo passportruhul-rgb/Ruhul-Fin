@@ -23,7 +23,31 @@ export type LoanDirection = 'given' | 'taken';
 
 export type LoanStatus = 'active' | 'partial' | 'paid' | 'overdue';
 
-export type InvestmentEntryType = 'principal_return' | 'profit';
+export type InvestmentEntryType = 'principal_return' | 'profit' | 'loss';
+
+export type TransactionRefType = 'loan' | 'investment';
+
+export type TransactionRefAction =
+  | 'loan_given'
+  | 'loan_taken'
+  | 'loan_repay_received'
+  | 'loan_repay_paid'
+  | 'inv_principal'
+  | 'inv_return'
+  | 'inv_profit'
+  | 'inv_loss';
+
+export type UnifiedEntryMode =
+  | 'income'
+  | 'expense'
+  | 'transfer'
+  | 'loan_given'
+  | 'loan_taken'
+  | 'loan_repay'
+  | 'inv_principal'
+  | 'inv_return'
+  | 'inv_profit'
+  | 'inv_loss';
 
 export interface Account {
   id: string;
@@ -47,12 +71,17 @@ export interface Transaction {
   type: TransactionType;
   date: string; // YYYY-MM-DD
   currency: Currency;
-  accountId: string; // source account for transfer, main account for income/expense
+  accountId: string; // source account for transfer/expense, destination for income
   toAccountId?: string; // destination account (only for transfer, same currency)
   categoryId?: string; // for income / expense
   amount: number;
   description: string;
   notes?: string;
+  refType?: TransactionRefType;
+  refId?: string;
+  refAction?: TransactionRefAction;
+  refName?: string;
+  noAccountImpact?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -61,6 +90,7 @@ export interface LoanRepayment {
   id: string;
   date: string; // YYYY-MM-DD
   amount: number;
+  accountId?: string;
   notes?: string;
   linkedTransactionId?: string;
   createdAt: string;
@@ -74,6 +104,7 @@ export interface Loan {
   amount: number;
   date: string; // YYYY-MM-DD
   dueDate?: string; // YYYY-MM-DD
+  accountId?: string;
   notes?: string;
   repayments: LoanRepayment[];
   createdAt: string;
@@ -85,6 +116,7 @@ export interface InvestmentEntry {
   type: InvestmentEntryType;
   date: string; // YYYY-MM-DD
   amount: number;
+  accountId?: string;
   notes?: string;
   linkedTransactionId?: string;
   createdAt: string;
@@ -98,6 +130,7 @@ export interface Investment {
   currency: Currency;
   principalAmount: number;
   date: string; // YYYY-MM-DD
+  accountId?: string;
   notes?: string;
   entries: InvestmentEntry[];
   createdAt: string;

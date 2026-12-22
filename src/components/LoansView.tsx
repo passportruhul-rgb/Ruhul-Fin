@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -6,139 +6,65 @@ import {
   ChevronUp,
   Clock,
   Plus,
-  RotateCcw,
   Trash2,
 } from 'lucide-react';
 import {
   Account,
-  Currency,
   CurrencyDisplay,
+  Language,
   Loan,
   LoanDirection,
-  LoanRepayment,
+  Transaction,
+  UnifiedEntryMode,
 } from '../types/finance';
 import { Translations } from '../i18n/translations';
 import {
   computeLoanMetrics,
   formatDisplayDate,
   formatMoney,
-  getTodayIso,
 } from '../utils/finance';
+import { ExportMediaButtons } from './ExportMediaButtons';
+import { sanitizeFilenamePart } from '../utils/exportMedia';
 
 interface LoansViewProps {
   loans: Loan[];
   accounts: Account[];
-  defaultCurrency: Currency;
+  transactions: Transaction[];
+  language: Language;
+  isDark: boolean;
   currencyDisplay: CurrencyDisplay;
   t: Translations;
-  onAddLoan: (loan: Omit<Loan, 'id' | 'repayments' | 'createdAt' | 'updatedAt'>) => void;
+  onOpenUnifiedAdd: (mode: UnifiedEntryMode, refId?: string) => void;
   onDeleteLoan: (loan: Loan) => void;
-  onAddRepayment: (
-    loanId: string,
-    repayment: Omit<LoanRepayment, 'id' | 'createdAt'>,
-    linkedAccountId?: string
-  ) => void;
   onDeleteRepayment: (loanId: string, repaymentId: string) => void;
+  onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
 
 export const LoansView: React.FC<LoansViewProps> = ({
   loans,
   accounts,
-  defaultCurrency,
+  transactions,
+  language,
+  isDark,
   currencyDisplay,
   t,
-  onAddLoan,
+  onOpenUnifiedAdd,
   onDeleteLoan,
-  onAddRepayment,
   onDeleteRepayment,
+  onNotify,
 }) => {
-  const [showForm, setShowForm] = useState(false);
+  const isBn = language === 'bn';
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const summaryRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [expandedId, setExpandedId] = useState<string | null>(loans[0]?.id ?? null);
   const [filterDir, setFilterDir] = useState<'all' | LoanDirection>('all');
 
-  // New loan form state
-  const [counterparty, setCounterparty] = useState('');
-  const [direction, setDirection] = useState<LoanDirection>('given');
-  const [currency, setCurrency] = useState<Currency>(defaultCurrency);
-  const [amount, setAmount] = useState('');
-  const [date, setDate] = useState(getTodayIso());
-  const [dueDate, setDueDate] = useState('');
-  const [notes, setNotes] = useState('');
-  const [formError, setFormError] = useState('');
-
-  // Repayment inline form state
-  const [repLoanId, setRepLoanId] = useState<string | null>(null);
-  const [repAmount, setRepAmount] = useState('');
-  const [repDate, setRepDate] = useState(getTodayIso());
-  const [repNotes, setRepNotes] = useState('');
-  const [repLinkAccount, setRepLinkAccount] = useState(false);
-  const [repAccountId, setRepAccountId] = useState('');
-
-  const resetLoanForm = () => {
-    setCounterparty('');
-    setDirection('given');
-    setCurrency(defaultCurrency);
-    setAmount('');
-    setDate(getTodayIso());
-    setDueDate('');
-    setNotes('');
-    setFormError('');
-  };
-
-  const handleSubmitLoan = (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError('');
-    const num = Number(amount);
-    if (!counterparty.trim()) {
-      setFormError('Please enter a borrower or lender name.');
-      return;
-    }
-    if (!Number.isFinite(num) || num <= 0) {
-      setFormError(t.form.requiredAmountError);
-      return;
-    }
-    onAddLoan({
-      counterparty: counterparty.trim(),
-      direction,
-      currency,
-      amount: Math.round(num * 100) / 100,
-      date: date || getTodayIso(),
-      dueDate: dueDate || undefined,
-      notes: notes.trim() || undefined,
-    });
-    resetLoanForm();
-    setShowForm(false);
-  };
-
-  const openRepaymentForm = (loan: Loan) => {
-    setRepLoanId(loan.id);
-    setRepAmount('');
-    setRepDate(getTodayIso());
-    setRepNotes('');
-    setRepLinkAccount(false);
-    const sameCurr = accounts.filter((a) => a.currency === loan.currency);
-    setRepAccountId(sameCurr[0]?.id ?? '');
-    setExpandedId(loan.id);
-  };
-
-  const handleRepaymentSubmit = (e: React.FormEvent, loan: Loan) => {
-    e.preventDefault();
-    const num = Number(repAmount);
-    if (!Number.isFinite(num) || num <= 0) return;
-    onAddRepayment(
-      loan.id,
-      {
-        date: repDate || getTodayIso(),
-        amount: Math.round(num * 100) / 100,
-        notes: repNotes.trim() || undefined,
-      },
-      repLinkAccount && repAccountId ? repAccountId : undefined
-    );
-    setRepLoanId(null);
-    setRepAmount('');
-    setRepNotes('');
-    setRepLinkAccount(false);
-  };
+  const accountNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const acc of accounts) map.set(acc.id, acc.name);
+    return map;
+  }, [accounts]);
 
   // Independent SAR / BDT totals
   const summary = useMemo(() => {
@@ -159,241 +85,150 @@ export const LoansView: React.FC<LoansViewProps> = ({
     [loans, filterDir]
   );
 
-  const inputClass =
-    'min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3.5 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100';
+  // Pull linked transactions for each loan so user sees full automatic details
+  const linkedTxsByLoan = useMemo(() => {
+    const map = new Map<string, Transaction[]>();
+    for (const tx of transactions) {
+      if (tx.refType === 'loan' && tx.refId) {
+        const list = map.get(tx.refId) ?? [];
+        list.push(tx);
+        map.set(tx.refId, list);
+      }
+    }
+    return map;
+  }, [transactions]);
 
   return (
-    <div className="animate-rf-in space-y-5 pb-8">
+    <div ref={pageRef} className="animate-rf-in space-y-5 pb-8">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-50">
             {t.loans.title}
           </h1>
           <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-            {t.loans.subtitle}
+            {isBn
+              ? 'এক পেজ থেকে এড করা সব লোন ও পরিশোধের অটো হিসাব ও বিস্তারিত'
+              : 'Auto-synced balances and full account details from the unified entry form'}
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowForm((prev) => !prev)}
-          className="flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 whitespace-nowrap"
-        >
-          <Plus className="h-4 w-4" />
-          <span>{t.actions.addLoan}</span>
-        </button>
+        <div data-export-ignore="true" className="flex flex-wrap items-center gap-2">
+          <ExportMediaButtons
+            targetRef={pageRef}
+            filenameBase="ruhul-finance-loans-all"
+            title={isBn ? 'সব লোনের হিসাব' : 'All Loans Statement'}
+            isDark={isDark}
+            isBengali={isBn}
+            onNotify={onNotify}
+          />
+          <button
+            type="button"
+            onClick={() => onOpenUnifiedAdd('loan_given')}
+            className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" />
+            <span>{isBn ? 'লোন যোগ' : t.actions.addLoan}</span>
+          </button>
+        </div>
       </div>
 
       {/* Separated SAR & BDT Outstanding Summary */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <div ref={summaryRef} className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
+            {isBn ? 'বকেয়া সারসংক্ষেপ (শুধু এই অংশ সেভ/প্রিন্ট)' : 'Outstanding Summary'}
+          </p>
+          <ExportMediaButtons
+            targetRef={summaryRef}
+            filenameBase="ruhul-finance-loans-summary"
+            title={isBn ? 'লোন বকেয়া সারসংক্ষেপ' : 'Loans Outstanding Summary'}
+            isDark={isDark}
+            isBengali={isBn}
+            compact
+            onNotify={onNotify}
+          />
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         {(['SAR', 'BDT'] as const).map((curr) => (
           <div
             key={curr}
             className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]"
           >
             <p className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
-              {curr} Outstanding
+              {curr} {isBn ? 'বকেয়া সারসংক্ষেপ' : 'Outstanding'}
             </p>
-            <div className="mt-3 grid grid-cols-2 gap-4">
-              <div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+            <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2">
+              <div className="min-w-0">
+                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">
                   {t.loans.given}
                 </p>
-                <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                <p className="mt-1 break-words font-mono text-base font-semibold leading-snug tabular-nums text-emerald-700 dark:text-emerald-400 sm:text-lg">
                   {formatMoney(summary[curr].receivable, curr, currencyDisplay)}
                 </p>
               </div>
-              <div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+              <div className="min-w-0">
+                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">
                   {t.loans.taken}
                 </p>
-                <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                <p className="mt-1 break-words font-mono text-base font-semibold leading-snug tabular-nums text-amber-700 dark:text-amber-400 sm:text-lg">
                   {formatMoney(summary[curr].payable, curr, currencyDisplay)}
                 </p>
               </div>
             </div>
           </div>
         ))}
+        </div>
       </div>
 
-      {/* Add Loan Form */}
-      {showForm && (
-        <form
-          onSubmit={handleSubmitLoan}
-          className="animate-rf-in space-y-4 rounded-2xl border border-emerald-200 bg-white p-5 dark:border-emerald-900 dark:bg-[#121D18]"
+      {/* Filter tabs + quick mode links */}
+      <div data-export-ignore="true" className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex w-fit items-center gap-1 rounded-xl bg-neutral-200/70 p-1 dark:bg-neutral-800/80">
+          {(['all', 'given', 'taken'] as const).map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => setFilterDir(d)}
+              className={`min-h-[36px] rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                filterDir === d
+                  ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
+                  : 'text-neutral-600 dark:text-neutral-300'
+              }`}
+            >
+              {d === 'all' ? t.transactions.all : d === 'given' ? t.loans.given : t.loans.taken}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onOpenUnifiedAdd('loan_taken')}
+          className="min-h-[36px] rounded-xl border border-amber-200 bg-amber-50 px-3 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300 whitespace-nowrap"
         >
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300">
-                {t.loans.counterparty}
-              </label>
-              <input
-                type="text"
-                value={counterparty}
-                onChange={(e) => setCounterparty(e.target.value)}
-                placeholder="e.g. Tariq Mahmud"
-                className={inputClass}
-                required
-              />
-            </div>
-
-            <div>
-              <span className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300">
-                {t.loans.direction}
-              </span>
-              <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800">
-                {(['given', 'taken'] as const).map((dir) => (
-                  <button
-                    key={dir}
-                    type="button"
-                    onClick={() => setDirection(dir)}
-                    className={`min-h-[36px] rounded-lg text-xs font-semibold transition-colors ${
-                      direction === dir
-                        ? 'bg-emerald-700 text-white dark:bg-emerald-600'
-                        : 'text-neutral-600 dark:text-neutral-300'
-                    }`}
-                  >
-                    {dir === 'given' ? t.loans.given : t.loans.taken}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <span className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300">
-                {t.form.currency}
-              </span>
-              <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800">
-                {(['SAR', 'BDT'] as const).map((curr) => (
-                  <button
-                    key={curr}
-                    type="button"
-                    onClick={() => setCurrency(curr)}
-                    className={`min-h-[36px] rounded-lg text-xs font-semibold transition-colors ${
-                      currency === curr
-                        ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900'
-                        : 'text-neutral-600 dark:text-neutral-300'
-                    }`}
-                  >
-                    {curr}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300">
-                {t.loans.loanAmount} ({currency})
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                placeholder="0.00"
-                className={`${inputClass} font-mono tabular-nums`}
-                required
-              />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300">
-                {t.form.date}
-              </label>
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                className={`${inputClass} font-mono`}
-                required
-              />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300">
-                {t.loans.dueDate}
-              </label>
-              <input
-                type="date"
-                value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
-                className={`${inputClass} font-mono`}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300">
-              {t.form.notes}
-            </label>
-            <input
-              type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Agreement details or purpose"
-              className={inputClass}
-            />
-          </div>
-
-          {formError && (
-            <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{formError}</p>
-          )}
-
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="submit"
-              className="min-h-[44px] rounded-xl bg-emerald-700 px-6 text-sm font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
-            >
-              {t.actions.save}
-            </button>
-            <button
-              type="button"
-              onClick={resetLoanForm}
-              className="flex min-h-[44px] items-center gap-2 rounded-xl border border-neutral-200 px-4 text-sm font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
-            >
-              <RotateCcw className="h-4 w-4" />
-              <span>{t.actions.reset}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowForm(false)}
-              className="min-h-[44px] px-3 text-sm font-medium text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
-            >
-              {t.actions.cancel}
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Filter tabs */}
-      <div className="flex w-fit items-center gap-1 rounded-xl bg-neutral-200/70 p-1 dark:bg-neutral-800/80">
-        {(['all', 'given', 'taken'] as const).map((d) => (
-          <button
-            key={d}
-            type="button"
-            onClick={() => setFilterDir(d)}
-            className={`min-h-[36px] rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-              filterDir === d
-                ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
-                : 'text-neutral-600 dark:text-neutral-300'
-            }`}
-          >
-            {d === 'all' ? t.transactions.all : d === 'given' ? t.loans.given : t.loans.taken}
-          </button>
-        ))}
+          {isBn ? '+ লোন নেয়া যোগ' : '+ Add Borrowed Loan'}
+        </button>
       </div>
 
       {/* Loans list */}
       {visibleLoans.length === 0 ? (
         <div className="rounded-2xl border border-neutral-200 bg-white p-10 text-center text-sm text-neutral-500 dark:border-neutral-800 dark:bg-[#121D18] dark:text-neutral-400">
-          {t.loans.noLoans}
+          <p>{t.loans.noLoans}</p>
+          <button
+            data-export-ignore="true"
+            type="button"
+            onClick={() => onOpenUnifiedAdd('loan_given')}
+            className="mt-4 min-h-[42px] rounded-xl bg-emerald-700 px-5 text-xs font-semibold text-white hover:bg-emerald-800"
+          >
+            {isBn ? 'লেনদেন ফর্ম থেকে লোন যোগ করুন' : 'Add Loan in Unified Form'}
+          </button>
         </div>
       ) : (
         <div className="space-y-3">
           {visibleLoans.map((loan) => {
             const metrics = computeLoanMetrics(loan);
             const isExpanded = expandedId === loan.id;
+            const originAcc = loan.accountId ? accountNameById.get(loan.accountId) : undefined;
+            const linkedTxs = linkedTxsByLoan.get(loan.id) ?? [];
+
             const StatusIcon =
               metrics.status === 'paid'
                 ? CheckCircle2
@@ -412,49 +247,60 @@ export const LoansView: React.FC<LoansViewProps> = ({
             return (
               <div
                 key={loan.id}
+                ref={(el) => {
+                  cardRefs.current[loan.id] = el;
+                }}
                 className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]"
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-neutral-500 dark:text-neutral-400">
-                      <span>{loan.direction === 'given' ? t.loans.given : t.loans.taken}</span>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-snug text-neutral-500 dark:text-neutral-400">
+                      <span className="whitespace-nowrap">{loan.direction === 'given' ? t.loans.given : t.loans.taken}</span>
                       <span aria-hidden="true">·</span>
-                      <span>{loan.currency}</span>
+                      <span className="whitespace-nowrap">{loan.currency}</span>
                       <span aria-hidden="true">·</span>
-                      <span>{formatDisplayDate(loan.date)}</span>
+                      <span className="whitespace-nowrap">{formatDisplayDate(loan.date)}</span>
+                      {originAcc && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="whitespace-nowrap font-medium text-neutral-700 dark:text-neutral-300">
+                            {loan.direction === 'given' ? `${originAcc} →` : `→ ${originAcc}`}
+                          </span>
+                        </>
+                      )}
                       {loan.dueDate && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span>Due {formatDisplayDate(loan.dueDate)}</span>
+                          <span className="whitespace-nowrap">Due {formatDisplayDate(loan.dueDate)}</span>
                         </>
                       )}
                     </div>
-                    <h3 className="mt-1 text-lg font-semibold text-neutral-900 dark:text-neutral-50">
+                    <h3 className="mt-2 break-words text-lg font-semibold leading-snug text-neutral-900 dark:text-neutral-50">
                       {loan.counterparty}
                     </h3>
-                    <div className={`mt-1 flex items-center gap-1.5 text-xs font-semibold ${statusColor}`}>
-                      <StatusIcon className="h-3.5 w-3.5" />
-                      <span>{t.loans.statuses[metrics.status]}</span>
+                    <div className={`mt-1.5 flex items-center gap-1.5 text-xs font-semibold ${statusColor}`}>
+                      <StatusIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span className="whitespace-nowrap">{t.loans.statuses[metrics.status]}</span>
                     </div>
                   </div>
 
-                  <div className="text-right">
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                  <div className="shrink-0 text-right">
+                    <p className="whitespace-nowrap text-xs leading-snug text-neutral-500 dark:text-neutral-400">
                       {t.loans.remaining}
                     </p>
-                    <p className="font-mono text-xl font-bold tabular-nums text-neutral-900 dark:text-neutral-50">
+                    <p className="mt-0.5 whitespace-nowrap font-mono text-xl font-bold leading-snug tabular-nums text-neutral-900 dark:text-neutral-50">
                       {formatMoney(metrics.remaining, loan.currency, currencyDisplay)}
                     </p>
                   </div>
                 </div>
 
                 {/* Progress bar */}
-                <div className="mt-4">
-                  <div className="mb-1.5 flex items-center justify-between text-xs font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
-                    <span>
+                <div className="mt-5">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs font-mono leading-snug tabular-nums text-neutral-500 dark:text-neutral-400">
+                    <span className="whitespace-nowrap">
                       {t.loans.paidAmount}: {formatMoney(metrics.paid, loan.currency, currencyDisplay)}
                     </span>
-                    <span>
+                    <span className="whitespace-nowrap">
                       {t.loans.loanAmount}: {formatMoney(loan.amount, loan.currency, currencyDisplay)} ({metrics.progressPct}%)
                     </span>
                   </div>
@@ -467,12 +313,12 @@ export const LoansView: React.FC<LoansViewProps> = ({
                 </div>
 
                 {/* Actions */}
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 pt-3 dark:border-neutral-800">
+                <div data-export-ignore="true" className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 pt-3 dark:border-neutral-800">
                   <div className="flex flex-wrap items-center gap-2">
                     {metrics.remaining > 0 && (
                       <button
                         type="button"
-                        onClick={() => openRepaymentForm(loan)}
+                        onClick={() => onOpenUnifiedAdd('loan_repay', loan.id)}
                         className="min-h-[38px] rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
                       >
                         {t.actions.addRepayment}
@@ -480,105 +326,53 @@ export const LoansView: React.FC<LoansViewProps> = ({
                     )}
                     <button
                       type="button"
+                      onClick={() =>
+                        onOpenUnifiedAdd(loan.direction === 'given' ? 'loan_given' : 'loan_taken', loan.id)
+                      }
+                      className="min-h-[38px] rounded-xl border border-neutral-200 px-3 text-xs font-semibold text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                    >
+                      {isBn ? '+ আরও যোগ' : '+ Add More'}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setExpandedId(isExpanded ? null : loan.id)}
                       className="flex min-h-[38px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
                     >
-                      <span>{t.loans.repaymentHistory} ({loan.repayments.length})</span>
+                      <span>
+                        {t.loans.repaymentHistory} ({loan.repayments.length + (linkedTxs.length > loan.repayments.length ? linkedTxs.length - loan.repayments.length : 0)})
+                      </span>
                       {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onDeleteLoan(loan)}
-                    aria-label={t.actions.delete}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <ExportMediaButtons
+                      getTargetElement={() => cardRefs.current[loan.id] ?? null}
+                      filenameBase={`loan-${sanitizeFilenamePart(loan.counterparty)}-${loan.currency}`}
+                      title={`${isBn ? 'লোন হিসাব' : 'Loan Statement'} · ${loan.counterparty} (${loan.currency})`}
+                      isDark={isDark}
+                      isBengali={isBn}
+                      compact
+                      onBeforeCapture={async () => {
+                        if (expandedId !== loan.id) {
+                          setExpandedId(loan.id);
+                          await new Promise((r) => window.setTimeout(r, 40));
+                        }
+                      }}
+                      onNotify={onNotify}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onDeleteLoan(loan)}
+                      aria-label={t.actions.delete}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
 
-                {/* Repayment inline form */}
-                {repLoanId === loan.id && (
-                  <form
-                    onSubmit={(e) => handleRepaymentSubmit(e, loan)}
-                    className="mt-4 space-y-3 rounded-xl bg-neutral-50 p-4 dark:bg-[#0D1612]"
-                  >
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0.01"
-                        max={metrics.remaining}
-                        value={repAmount}
-                        onChange={(e) => setRepAmount(e.target.value)}
-                        placeholder={`Max ${metrics.remaining} ${loan.currency}`}
-                        className={`${inputClass} font-mono tabular-nums`}
-                        required
-                      />
-                      <input
-                        type="date"
-                        value={repDate}
-                        onChange={(e) => setRepDate(e.target.value)}
-                        className={`${inputClass} font-mono`}
-                        required
-                      />
-                      <input
-                        type="text"
-                        value={repNotes}
-                        onChange={(e) => setRepNotes(e.target.value)}
-                        placeholder={t.form.notes}
-                        className={inputClass}
-                      />
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300">
-                        <input
-                          type="checkbox"
-                          checked={repLinkAccount}
-                          onChange={(e) => setRepLinkAccount(e.target.checked)}
-                          className="h-4 w-4 rounded border-neutral-300 accent-emerald-700"
-                        />
-                        <span>{t.loans.linkAccount}</span>
-                      </label>
-
-                      {repLinkAccount && (
-                        <select
-                          value={repAccountId}
-                          onChange={(e) => setRepAccountId(e.target.value)}
-                          className="min-h-[38px] rounded-lg border border-neutral-200 bg-white px-2.5 text-xs dark:border-neutral-700 dark:bg-neutral-900"
-                        >
-                          {accounts
-                            .filter((a) => a.currency === loan.currency)
-                            .map((a) => (
-                              <option key={a.id} value={a.id}>
-                                {a.name} ({a.currency})
-                              </option>
-                            ))}
-                        </select>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="submit"
-                        className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800"
-                      >
-                        {t.actions.save}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRepLoanId(null)}
-                        className="min-h-[40px] px-3 text-xs font-medium text-neutral-500"
-                      >
-                        {t.actions.cancel}
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                {/* Repayment history */}
+                {/* Auto-generated Repayment & Account Ledger */}
                 {isExpanded && (
                   <div className="mt-3 divide-y divide-neutral-100 border-t border-neutral-100 pt-2 dark:divide-neutral-800 dark:border-neutral-800">
                     {loan.notes && (
@@ -586,36 +380,73 @@ export const LoansView: React.FC<LoansViewProps> = ({
                         {loan.notes}
                       </p>
                     )}
+
+                    {/* Initial / added loan principal entries */}
+                    {linkedTxs
+                      .filter((tx) => tx.refAction === 'loan_given' || tx.refAction === 'loan_taken')
+                      .sort((a, b) => b.date.localeCompare(a.date))
+                      .map((tx) => {
+                        const accLabel = accountNameById.get(tx.accountId) ?? 'Account';
+                        return (
+                          <div key={tx.id} className="flex items-start justify-between gap-3 py-3 text-sm">
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-semibold leading-snug text-amber-800 dark:text-amber-300">
+                                {tx.refAction === 'loan_given' ? t.loans.given : t.loans.taken} ·{' '}
+                                <span className="font-mono font-normal text-neutral-500 dark:text-neutral-400">
+                                  {formatDisplayDate(tx.date)} · {accLabel}
+                                </span>
+                              </p>
+                              <p className="mt-0.5 break-words text-xs leading-snug text-neutral-600 dark:text-neutral-400">
+                                {tx.description}
+                              </p>
+                            </div>
+                            <span className="shrink-0 whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                              {formatMoney(tx.amount, loan.currency, currencyDisplay)}
+                            </span>
+                          </div>
+                        );
+                      })}
+
                     {loan.repayments.length === 0 ? (
                       <p className="py-3 text-xs text-neutral-500 dark:text-neutral-400">
                         {t.loans.noRepayments}
                       </p>
                     ) : (
-                      loan.repayments.map((rep) => (
-                        <div key={rep.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
-                          <div className="min-w-0">
-                            <p className="font-mono text-xs text-neutral-500 dark:text-neutral-400">
-                              {formatDisplayDate(rep.date)}
-                            </p>
-                            <p className="truncate text-xs text-neutral-700 dark:text-neutral-300">
-                              {rep.notes || 'Repayment'}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-                              {formatMoney(rep.amount, loan.currency, currencyDisplay)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteRepayment(loan.id, rep.id)}
-                              aria-label={t.actions.delete}
-                              className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))
+                      [...loan.repayments]
+                        .sort((a, b) => b.date.localeCompare(a.date))
+                        .map((rep) => {
+                          const accName = rep.accountId ? accountNameById.get(rep.accountId) : undefined;
+                          return (
+                            <div key={rep.id} className="flex items-start justify-between gap-3 py-3 text-sm">
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-semibold leading-snug text-emerald-700 dark:text-emerald-400">
+                                  {isBn ? 'পরিশোধ' : 'Repayment'} ·{' '}
+                                  <span className="font-mono font-normal text-neutral-500 dark:text-neutral-400">
+                                    {formatDisplayDate(rep.date)}
+                                    {accName ? ` · ${accName}` : ''}
+                                  </span>
+                                </p>
+                                <p className="mt-0.5 break-words text-xs leading-snug text-neutral-600 dark:text-neutral-300">
+                                  {rep.notes || (loan.direction === 'given' ? 'Received back' : 'Paid back')}
+                                </p>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <span className="whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                                  {formatMoney(rep.amount, loan.currency, currencyDisplay)}
+                                </span>
+                                <button
+                                  data-export-ignore="true"
+                                  type="button"
+                                  onClick={() => onDeleteRepayment(loan.id, rep.id)}
+                                  aria-label={t.actions.delete}
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
                     )}
                   </div>
                 )}

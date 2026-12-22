@@ -24,7 +24,7 @@ import {
   NavTab,
   ToastNotice,
   Transaction,
-  TransactionType,
+  UnifiedEntryMode,
 } from './types/finance';
 import {
   exportDatabaseToJson,
@@ -32,7 +32,7 @@ import {
   parseAndValidateBackup,
   saveDatabase,
 } from './db/repository';
-import { createEmptyDatabase, createSeedDatabase } from './db/seed';
+import { createDefaultCategories, createEmptyDatabase, createSeedDatabase } from './db/seed';
 import { auth } from './firebase/config';
 import {
   deleteAccountFromCloud,
@@ -61,7 +61,7 @@ import { translations } from './i18n/translations';
 import { AuthScreen } from './components/AuthScreen';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { DashboardView } from './components/DashboardView';
-import { TransactionFormView } from './components/TransactionFormView';
+import { TransactionFormView, UnifiedEntrySubmitPayload } from './components/TransactionFormView';
 import { TransactionsListView } from './components/TransactionsListView';
 import { LoansView } from './components/LoansView';
 import { InvestmentsView } from './components/InvestmentsView';
@@ -86,7 +86,8 @@ export default function App() {
 
   const [db, setDb] = useState<FinanceDatabase>(() => createEmptyDatabase('light'));
   const [activeTab, setActiveTab] = useState<NavTab>('home');
-  const [formInitialType, setFormInitialType] = useState<TransactionType>('expense');
+  const [formInitialMode, setFormInitialMode] = useState<UnifiedEntryMode>('expense');
+  const [formInitialRefId, setFormInitialRefId] = useState<string | undefined>(undefined);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
@@ -114,6 +115,17 @@ export default function App() {
         );
         setUserDisplayName(profile.username);
         const remoteDb = await loadUserDatabase(nextUser.uid, db.settings.theme);
+        // Ensure new default loan/investment categories exist for older user accounts
+        const existingCatNames = new Set(remoteDb.categories.map((c) => c.name.trim().toLowerCase()));
+        const missingDefaults = createDefaultCategories().filter(
+          (dc) => !existingCatNames.has(dc.name.trim().toLowerCase())
+        );
+        if (missingDefaults.length > 0) {
+          remoteDb.categories = [...remoteDb.categories, ...missingDefaults];
+          for (const cat of missingDefaults) {
+            void saveCategoryToCloud(nextUser.uid, cat);
+          }
+        }
         setDb(remoteDb);
       } catch (err) {
         console.error('Failed to load user workspace:', err);
@@ -183,21 +195,26 @@ export default function App() {
 
   // Navigation helpers
   const navigateTo = (tab: NavTab) => {
-    if (tab !== 'add') setEditingTx(null);
+    if (tab !== 'add') {
+      setEditingTx(null);
+      setFormInitialRefId(undefined);
+    }
     setActiveTab(tab);
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
-  const handleQuickAdd = (type: TransactionType) => {
+  const handleOpenUnifiedAdd = (mode: UnifiedEntryMode, refId?: string) => {
     setEditingTx(null);
-    setFormInitialType(type);
+    setFormInitialMode(mode);
+    setFormInitialRefId(refId);
     setActiveTab('add');
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
   const handleEditTransaction = (tx: Transaction) => {
     setEditingTx(tx);
-    setFormInitialType(tx.type);
+    setFormInitialMode(tx.type);
+    setFormInitialRefId(undefined);
     setActiveTab('add');
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
@@ -275,20 +292,357 @@ export default function App() {
     }
   };
 
+  // Unified Single-Entry Auto-Sync Handler (Loans & Investments)
+  const handleSaveUnifiedEntry = (payload: UnifiedEntrySubmitPayload) => {
+    if (!user) return;
+    const now = new Date().toISOString();
+    const txId = generateId('tx');
+
+    // Loan Given / Loan Taken (create new or add more to existing loan)
+    if (payload.mode === 'loan_given' || payload.mode === 'loan_taken') {
+      const isGiven = payload.mode === 'loan_given';
+      const direction = isGiven ? 'given' : 'taken';
+      const existingLoan =
+        payload.refId && payload.refId !== '__new__'
+          ? db.loans.find((l) => l.id === payload.refId)
+          : undefined;
+
+      let targetLoan: Loan;
+      let isNewLoan = false;
+      if (existingLoan) {
+        targetLoan = {
+          ...existingLoan,
+          amount: Math.round((existingLoan.amount + payload.amount) * 100) / 100,
+          updatedAt: now,
+        };
+      } else {
+        isNewLoan = true;
+        targetLoan = {
+          id: generateId('loan'),
+          counterparty: payload.refName || 'Borrower',
+          direction,
+          currency: payload.currency,
+          amount: payload.amount,
+          date: payload.date,
+          dueDate: payload.dueDate,
+          accountId: payload.accountId,
+          notes: payload.notes,
+          repayments: [],
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+
+      const tx: Transaction = {
+        id: txId,
+        type: isGiven ? 'expense' : 'income',
+        date: payload.date,
+        currency: payload.currency,
+        accountId: payload.accountId,
+        categoryId: payload.categoryId,
+        amount: payload.amount,
+        description: payload.description,
+        notes: payload.notes,
+        refType: 'loan',
+        refId: targetLoan.id,
+        refAction: payload.mode,
+        refName: targetLoan.counterparty,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setDb((prev) => ({
+        ...prev,
+        transactions: [tx, ...prev.transactions],
+        loans: isNewLoan
+          ? [targetLoan, ...prev.loans]
+          : prev.loans.map((l) => (l.id === targetLoan.id ? targetLoan : l)),
+      }));
+      void saveLoanToCloud(user.uid, targetLoan);
+      void saveTransactionToCloud(user.uid, tx);
+      notify(
+        db.settings.language === 'bn'
+          ? `একাউন্ট ও ঋণ পেজে "${targetLoan.counterparty}" অটো আপডেট হয়েছে।`
+          : `Saved! Account and Loans page updated for "${targetLoan.counterparty}".`,
+        'success'
+      );
+      return;
+    }
+
+    // Loan Repayment
+    if (payload.mode === 'loan_repay') {
+      const loan = db.loans.find((l) => l.id === payload.refId);
+      if (!loan) return;
+      const isGiven = loan.direction === 'given';
+
+      const tx: Transaction = {
+        id: txId,
+        type: isGiven ? 'income' : 'expense',
+        date: payload.date,
+        currency: loan.currency,
+        accountId: payload.accountId,
+        categoryId: payload.categoryId,
+        amount: payload.amount,
+        description: payload.description,
+        notes: payload.notes,
+        refType: 'loan',
+        refId: loan.id,
+        refAction: isGiven ? 'loan_repay_received' : 'loan_repay_paid',
+        refName: loan.counterparty,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const rep: LoanRepayment = {
+        id: generateId('rep'),
+        date: payload.date,
+        amount: payload.amount,
+        accountId: payload.accountId,
+        notes: payload.notes,
+        linkedTransactionId: tx.id,
+        createdAt: now,
+      };
+
+      const updatedLoan: Loan = {
+        ...loan,
+        repayments: [...loan.repayments, rep],
+        updatedAt: now,
+      };
+
+      setDb((prev) => ({
+        ...prev,
+        transactions: [tx, ...prev.transactions],
+        loans: prev.loans.map((l) => (l.id === loan.id ? updatedLoan : l)),
+      }));
+      void saveLoanToCloud(user.uid, updatedLoan);
+      void saveTransactionToCloud(user.uid, tx);
+      notify(
+        db.settings.language === 'bn'
+          ? `ঋণ পরিশোধ ও একাউন্ট ব্যালেন্স অটো আপডেট হয়েছে।`
+          : `Repayment recorded! Account and Loan balance updated.`,
+        'success'
+      );
+      return;
+    }
+
+    // Investment Principal (new investment or add more capital)
+    if (payload.mode === 'inv_principal') {
+      const existingInv =
+        payload.refId && payload.refId !== '__new__'
+          ? db.investments.find((i) => i.id === payload.refId)
+          : undefined;
+
+      let targetInv: Investment;
+      let isNewInv = false;
+      if (existingInv) {
+        targetInv = {
+          ...existingInv,
+          principalAmount: Math.round((existingInv.principalAmount + payload.amount) * 100) / 100,
+          updatedAt: now,
+        };
+      } else {
+        isNewInv = true;
+        targetInv = {
+          id: generateId('inv'),
+          name: payload.refName || 'Investment',
+          organization: payload.organization || 'Independent',
+          category: payload.investmentCategory || 'Business',
+          currency: payload.currency,
+          principalAmount: payload.amount,
+          date: payload.date,
+          accountId: payload.accountId,
+          notes: payload.notes,
+          entries: [],
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+
+      const tx: Transaction = {
+        id: txId,
+        type: 'expense',
+        date: payload.date,
+        currency: payload.currency,
+        accountId: payload.accountId,
+        categoryId: payload.categoryId,
+        amount: payload.amount,
+        description: payload.description,
+        notes: payload.notes,
+        refType: 'investment',
+        refId: targetInv.id,
+        refAction: 'inv_principal',
+        refName: targetInv.name,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setDb((prev) => ({
+        ...prev,
+        transactions: [tx, ...prev.transactions],
+        investments: isNewInv
+          ? [targetInv, ...prev.investments]
+          : prev.investments.map((i) => (i.id === targetInv.id ? targetInv : i)),
+      }));
+      void saveInvestmentToCloud(user.uid, targetInv);
+      void saveTransactionToCloud(user.uid, tx);
+      notify(
+        db.settings.language === 'bn'
+          ? `বিনিয়োগ ও একাউন্ট ব্যালেন্স "${targetInv.name}"-এ অটো যুক্ত হয়েছে।`
+          : `Investment saved! Account and Investments page updated for "${targetInv.name}".`,
+        'success'
+      );
+      return;
+    }
+
+    // Investment Return / Profit / Loss
+    if (
+      payload.mode === 'inv_return' ||
+      payload.mode === 'inv_profit' ||
+      payload.mode === 'inv_loss'
+    ) {
+      const inv = db.investments.find((i) => i.id === payload.refId);
+      if (!inv) return;
+
+      const entryType: InvestmentEntry['type'] =
+        payload.mode === 'inv_return'
+          ? 'principal_return'
+          : payload.mode === 'inv_profit'
+            ? 'profit'
+            : 'loss';
+
+      const tx: Transaction = {
+        id: txId,
+        type: payload.mode === 'inv_loss' ? 'expense' : 'income',
+        date: payload.date,
+        currency: inv.currency,
+        accountId: payload.accountId,
+        categoryId: payload.categoryId,
+        amount: payload.amount,
+        description: payload.description,
+        notes: payload.notes,
+        refType: 'investment',
+        refId: inv.id,
+        refAction: payload.mode,
+        refName: inv.name,
+        noAccountImpact: payload.mode === 'inv_loss' && payload.noAccountImpact ? true : undefined,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const entry: InvestmentEntry = {
+        id: generateId('inv-ent'),
+        type: entryType,
+        date: payload.date,
+        amount: payload.amount,
+        accountId: payload.noAccountImpact ? undefined : payload.accountId,
+        notes: payload.notes,
+        linkedTransactionId: tx.id,
+        createdAt: now,
+      };
+
+      const updatedInv: Investment = {
+        ...inv,
+        entries: [...inv.entries, entry],
+        updatedAt: now,
+      };
+
+      setDb((prev) => ({
+        ...prev,
+        transactions: [tx, ...prev.transactions],
+        investments: prev.investments.map((i) => (i.id === inv.id ? updatedInv : i)),
+      }));
+      void saveInvestmentToCloud(user.uid, updatedInv);
+      void saveTransactionToCloud(user.uid, tx);
+      notify(
+        db.settings.language === 'bn'
+          ? `"${inv.name}"-এর ${payload.mode === 'inv_profit' ? 'লাভ' : payload.mode === 'inv_loss' ? 'লস' : 'মূলধন ফেরত'} অটো আপডেট হয়েছে।`
+          : `Saved! "${inv.name}" updated automatically.`,
+        'success'
+      );
+    }
+  };
+
   const handleDeleteTransaction = (tx: Transaction) => {
     if (!user) return;
     setPendingConfirm({
       title: t.actions.delete,
-      description: `Delete "${tx.description}" (${formatMoney(tx.amount, tx.currency, db.settings.currencyDisplay)})? Account balances and reports will recalculate automatically.`,
+      description: `Delete "${tx.description}" (${formatMoney(tx.amount, tx.currency, db.settings.currencyDisplay)})? Account balances and linked Loan/Investment totals will recalculate automatically.`,
       confirmLabel: t.actions.delete,
       destructive: true,
       onConfirm: () => {
+        const now = new Date().toISOString();
+        let updatedLoans = db.loans;
+        let updatedInvestments = db.investments;
+        let cloudLoanToSave: Loan | null = null;
+        let cloudLoanToDelete: string | null = null;
+        let cloudInvToSave: Investment | null = null;
+        let cloudInvToDelete: string | null = null;
+
+        // Two-way sync: reverse linked Loan/Investment mutation when deleting a linked transaction
+        if (tx.refType === 'loan' && tx.refId) {
+          const loan = db.loans.find((l) => l.id === tx.refId);
+          if (loan) {
+            if (tx.refAction === 'loan_repay_received' || tx.refAction === 'loan_repay_paid') {
+              const nextLoan: Loan = {
+                ...loan,
+                repayments: loan.repayments.filter((r) => r.linkedTransactionId !== tx.id),
+                updatedAt: now,
+              };
+              updatedLoans = db.loans.map((l) => (l.id === loan.id ? nextLoan : l));
+              cloudLoanToSave = nextLoan;
+            } else if (tx.refAction === 'loan_given' || tx.refAction === 'loan_taken') {
+              const nextAmount = Math.round((loan.amount - tx.amount) * 100) / 100;
+              if (nextAmount <= 0.001 && loan.repayments.length === 0) {
+                updatedLoans = db.loans.filter((l) => l.id !== loan.id);
+                cloudLoanToDelete = loan.id;
+              } else if (nextAmount > 0) {
+                const nextLoan: Loan = { ...loan, amount: nextAmount, updatedAt: now };
+                updatedLoans = db.loans.map((l) => (l.id === loan.id ? nextLoan : l));
+                cloudLoanToSave = nextLoan;
+              }
+            }
+          }
+        } else if (tx.refType === 'investment' && tx.refId) {
+          const inv = db.investments.find((i) => i.id === tx.refId);
+          if (inv) {
+            if (
+              tx.refAction === 'inv_return' ||
+              tx.refAction === 'inv_profit' ||
+              tx.refAction === 'inv_loss'
+            ) {
+              const nextInv: Investment = {
+                ...inv,
+                entries: inv.entries.filter((e) => e.linkedTransactionId !== tx.id),
+                updatedAt: now,
+              };
+              updatedInvestments = db.investments.map((i) => (i.id === inv.id ? nextInv : i));
+              cloudInvToSave = nextInv;
+            } else if (tx.refAction === 'inv_principal') {
+              const nextPrincipal = Math.round((inv.principalAmount - tx.amount) * 100) / 100;
+              if (nextPrincipal <= 0.001 && inv.entries.length === 0) {
+                updatedInvestments = db.investments.filter((i) => i.id !== inv.id);
+                cloudInvToDelete = inv.id;
+              } else if (nextPrincipal > 0) {
+                const nextInv: Investment = { ...inv, principalAmount: nextPrincipal, updatedAt: now };
+                updatedInvestments = db.investments.map((i) => (i.id === inv.id ? nextInv : i));
+                cloudInvToSave = nextInv;
+              }
+            }
+          }
+        }
+
         setDb((prev) => ({
           ...prev,
           transactions: prev.transactions.filter((item) => item.id !== tx.id),
+          loans: updatedLoans,
+          investments: updatedInvestments,
         }));
         if (editingTx?.id === tx.id) setEditingTx(null);
         void deleteTransactionFromCloud(user.uid, tx.id);
+        if (cloudLoanToDelete) void deleteLoanFromCloud(user.uid, cloudLoanToDelete);
+        else if (cloudLoanToSave) void saveLoanToCloud(user.uid, cloudLoanToSave);
+        if (cloudInvToDelete) void deleteInvestmentFromCloud(user.uid, cloudInvToDelete);
+        else if (cloudInvToSave) void saveInvestmentToCloud(user.uid, cloudInvToSave);
         setPendingConfirm(null);
         notify(t.messages.txDeleted, 'info');
       },
@@ -410,22 +764,7 @@ export default function App() {
     });
   };
 
-  // Loans CRUD
-  const handleAddLoan = (payload: Omit<Loan, 'id' | 'repayments' | 'createdAt' | 'updatedAt'>) => {
-    if (!user) return;
-    const now = new Date().toISOString();
-    const created: Loan = {
-      ...payload,
-      id: generateId('loan'),
-      repayments: [],
-      createdAt: now,
-      updatedAt: now,
-    };
-    setDb((prev) => ({ ...prev, loans: [created, ...prev.loans] }));
-    void saveLoanToCloud(user.uid, created);
-    notify(t.messages.loanSaved, 'success');
-  };
-
+  // Loans & Investments CRUD (created/updated via unified single-entry form)
   const handleDeleteLoan = (loan: Loan) => {
     if (!user) return;
     setPendingConfirm({
@@ -445,69 +784,11 @@ export default function App() {
     });
   };
 
-  const handleAddRepayment = (
-    loanId: string,
-    payload: Omit<LoanRepayment, 'id' | 'createdAt'>,
-    linkedAccountId?: string
-  ) => {
-    if (!user) return;
-    const now = new Date().toISOString();
-    const loan = db.loans.find((l) => l.id === loanId);
-    if (!loan) return;
-
-    let linkedTx: Transaction | null = null;
-    if (linkedAccountId) {
-      const acc = db.accounts.find((a) => a.id === linkedAccountId);
-      if (acc && acc.currency === loan.currency) {
-        const isGiven = loan.direction === 'given';
-        const fallbackCat = db.categories.find((c) =>
-          isGiven ? c.name.toLowerCase().includes('other income') : c.name.toLowerCase().includes('loan')
-        );
-        linkedTx = {
-          id: generateId('tx'),
-          type: isGiven ? 'income' : 'expense',
-          date: payload.date,
-          currency: loan.currency,
-          accountId: acc.id,
-          categoryId: fallbackCat?.id,
-          amount: payload.amount,
-          description: isGiven
-            ? `Loan repayment from ${loan.counterparty}`
-            : `Loan repayment to ${loan.counterparty}`,
-          notes: payload.notes,
-          createdAt: now,
-          updatedAt: now,
-        };
-      }
-    }
-
-    const rep: LoanRepayment = {
-      ...payload,
-      id: generateId('rep'),
-      linkedTransactionId: linkedTx?.id,
-      createdAt: now,
-    };
-
-    const updatedLoan: Loan = {
-      ...loan,
-      repayments: [...loan.repayments, rep],
-      updatedAt: now,
-    };
-
-    setDb((prev) => ({
-      ...prev,
-      transactions: linkedTx ? [linkedTx, ...prev.transactions] : prev.transactions,
-      loans: prev.loans.map((item) => (item.id === loanId ? updatedLoan : item)),
-    }));
-    void saveLoanToCloud(user.uid, updatedLoan);
-    if (linkedTx) void saveTransactionToCloud(user.uid, linkedTx);
-    notify(t.messages.repaymentSaved, 'success');
-  };
-
   const handleDeleteRepayment = (loanId: string, repaymentId: string) => {
     if (!user) return;
     const loan = db.loans.find((l) => l.id === loanId);
     if (!loan) return;
+    const removedRep = loan.repayments.find((r) => r.id === repaymentId);
     const updatedLoan: Loan = {
       ...loan,
       repayments: loan.repayments.filter((r) => r.id !== repaymentId),
@@ -516,27 +797,15 @@ export default function App() {
     setDb((prev) => ({
       ...prev,
       loans: prev.loans.map((item) => (item.id === loanId ? updatedLoan : item)),
+      transactions: removedRep?.linkedTransactionId
+        ? prev.transactions.filter((tx) => tx.id !== removedRep.linkedTransactionId)
+        : prev.transactions,
     }));
     void saveLoanToCloud(user.uid, updatedLoan);
+    if (removedRep?.linkedTransactionId) {
+      void deleteTransactionFromCloud(user.uid, removedRep.linkedTransactionId);
+    }
     notify(t.messages.txDeleted, 'info');
-  };
-
-  // Investments CRUD
-  const handleAddInvestment = (
-    payload: Omit<Investment, 'id' | 'entries' | 'createdAt' | 'updatedAt'>
-  ) => {
-    if (!user) return;
-    const now = new Date().toISOString();
-    const created: Investment = {
-      ...payload,
-      id: generateId('inv'),
-      entries: [],
-      createdAt: now,
-      updatedAt: now,
-    };
-    setDb((prev) => ({ ...prev, investments: [created, ...prev.investments] }));
-    void saveInvestmentToCloud(user.uid, created);
-    notify(t.messages.investmentSaved, 'success');
   };
 
   const handleDeleteInvestment = (inv: Investment) => {
@@ -558,36 +827,11 @@ export default function App() {
     });
   };
 
-  const handleAddInvestmentEntry = (
-    invId: string,
-    payload: Omit<InvestmentEntry, 'id' | 'createdAt'>
-  ) => {
-    if (!user) return;
-    const inv = db.investments.find((i) => i.id === invId);
-    if (!inv) return;
-    const now = new Date().toISOString();
-    const entry: InvestmentEntry = {
-      ...payload,
-      id: generateId('inv-ent'),
-      createdAt: now,
-    };
-    const updatedInv: Investment = {
-      ...inv,
-      entries: [...inv.entries, entry],
-      updatedAt: now,
-    };
-    setDb((prev) => ({
-      ...prev,
-      investments: prev.investments.map((item) => (item.id === invId ? updatedInv : item)),
-    }));
-    void saveInvestmentToCloud(user.uid, updatedInv);
-    notify(t.messages.entrySaved, 'success');
-  };
-
   const handleDeleteInvestmentEntry = (invId: string, entryId: string) => {
     if (!user) return;
     const inv = db.investments.find((i) => i.id === invId);
     if (!inv) return;
+    const removedEntry = inv.entries.find((e) => e.id === entryId);
     const updatedInv: Investment = {
       ...inv,
       entries: inv.entries.filter((e) => e.id !== entryId),
@@ -596,8 +840,14 @@ export default function App() {
     setDb((prev) => ({
       ...prev,
       investments: prev.investments.map((item) => (item.id === invId ? updatedInv : item)),
+      transactions: removedEntry?.linkedTransactionId
+        ? prev.transactions.filter((tx) => tx.id !== removedEntry.linkedTransactionId)
+        : prev.transactions,
     }));
     void saveInvestmentToCloud(user.uid, updatedInv);
+    if (removedEntry?.linkedTransactionId) {
+      void deleteTransactionFromCloud(user.uid, removedEntry.linkedTransactionId);
+    }
     notify(t.messages.txDeleted, 'info');
   };
 
@@ -913,11 +1163,14 @@ export default function App() {
                 categories={db.categories}
                 transactions={db.transactions}
                 currencyDisplay={db.settings.currencyDisplay}
+                language={db.settings.language}
+                isDark={db.settings.theme === 'dark'}
                 t={t}
                 onNavigate={navigateTo}
-                onQuickAdd={handleQuickAdd}
+                onQuickAdd={handleOpenUnifiedAdd}
                 onEditTransaction={handleEditTransaction}
                 onDeleteTransaction={handleDeleteTransaction}
+                onNotify={notify}
               />
             )}
 
@@ -925,11 +1178,16 @@ export default function App() {
               <TransactionFormView
                 accounts={db.accounts}
                 categories={db.categories}
+                loans={db.loans}
+                investments={db.investments}
                 defaultCurrency={db.settings.defaultCurrency}
-                initialType={formInitialType}
+                language={db.settings.language}
+                initialMode={formInitialMode}
+                initialRefId={formInitialRefId}
                 editingTransaction={editingTx}
                 t={t}
-                onSave={handleSaveTransaction}
+                onSaveStandard={handleSaveTransaction}
+                onSaveUnified={handleSaveUnifiedEntry}
                 onCancelEdit={() => {
                   setEditingTx(null);
                   navigateTo('transactions');
@@ -944,9 +1202,12 @@ export default function App() {
                 categories={db.categories}
                 transactions={db.transactions}
                 currencyDisplay={db.settings.currencyDisplay}
+                language={db.settings.language}
+                isDark={db.settings.theme === 'dark'}
                 t={t}
                 onEdit={handleEditTransaction}
                 onDelete={handleDeleteTransaction}
+                onNotify={notify}
               />
             )}
 
@@ -954,26 +1215,31 @@ export default function App() {
               <LoansView
                 loans={db.loans}
                 accounts={db.accounts}
-                defaultCurrency={db.settings.defaultCurrency}
+                transactions={db.transactions}
+                language={db.settings.language}
+                isDark={db.settings.theme === 'dark'}
                 currencyDisplay={db.settings.currencyDisplay}
                 t={t}
-                onAddLoan={handleAddLoan}
+                onOpenUnifiedAdd={handleOpenUnifiedAdd}
                 onDeleteLoan={handleDeleteLoan}
-                onAddRepayment={handleAddRepayment}
                 onDeleteRepayment={handleDeleteRepayment}
+                onNotify={notify}
               />
             )}
 
             {activeTab === 'investments' && (
               <InvestmentsView
                 investments={db.investments}
-                defaultCurrency={db.settings.defaultCurrency}
+                accounts={db.accounts}
+                transactions={db.transactions}
+                language={db.settings.language}
+                isDark={db.settings.theme === 'dark'}
                 currencyDisplay={db.settings.currencyDisplay}
                 t={t}
-                onAddInvestment={handleAddInvestment}
+                onOpenUnifiedAdd={handleOpenUnifiedAdd}
                 onDeleteInvestment={handleDeleteInvestment}
-                onAddEntry={handleAddInvestmentEntry}
                 onDeleteEntry={handleDeleteInvestmentEntry}
+                onNotify={notify}
               />
             )}
 
@@ -984,7 +1250,10 @@ export default function App() {
                 transactions={db.transactions}
                 currencyDisplay={db.settings.currencyDisplay}
                 defaultCurrency={db.settings.defaultCurrency}
+                language={db.settings.language}
+                isDark={db.settings.theme === 'dark'}
                 t={t}
+                onNotify={notify}
               />
             )}
 
