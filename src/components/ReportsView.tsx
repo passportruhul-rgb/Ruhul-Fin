@@ -32,6 +32,7 @@ import {
   isTxCountedAsIncome,
 } from '../utils/finance';
 import { ExportMediaButtons } from './ExportMediaButtons';
+import { getActiveCurrencies, getCurrencyName } from '../utils/currencies';
 
 interface ReportsViewProps {
   accounts: Account[];
@@ -110,22 +111,29 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     });
   }, [transactions, periodPrefix, accountFilter, categoryFilter]);
 
-  const computePeriodTotals = (curr: Currency) => {
-    let income = 0;
-    let expense = 0;
-    for (const tx of filteredPeriodTxs) {
-      if (tx.currency !== curr) continue;
-      if (isTxCountedAsIncome(tx)) income += tx.amount;
-      else if (isTxCountedAsExpense(tx)) expense += tx.amount;
+  const activeCurrencies = useMemo(
+    () => getActiveCurrencies({ accounts, transactions, defaultCurrency }),
+    [accounts, transactions, defaultCurrency]
+  );
+
+  const periodSummaries = useMemo(() => {
+    const map: Record<string, { income: number; expense: number; savings: number }> = {};
+    for (const curr of activeCurrencies) {
+      map[curr] = { income: 0, expense: 0, savings: 0 };
     }
-    return { income, expense, savings: income - expense };
-  };
+    for (const tx of filteredPeriodTxs) {
+      if (!map[tx.currency]) map[tx.currency] = { income: 0, expense: 0, savings: 0 };
+      if (isTxCountedAsIncome(tx)) map[tx.currency].income += tx.amount;
+      else if (isTxCountedAsExpense(tx)) map[tx.currency].expense += tx.amount;
+    }
+    for (const curr of Object.keys(map)) {
+      map[curr].savings = map[curr].income - map[curr].expense;
+    }
+    return map;
+  }, [activeCurrencies, filteredPeriodTxs]);
 
-  const sarSummary = useMemo(() => computePeriodTotals('SAR'), [filteredPeriodTxs]);
-  const bdtSummary = useMemo(() => computePeriodTotals('BDT'), [filteredPeriodTxs]);
-
-  // Chart data strictly for selected single currency (never mixing SAR & BDT)
-  const activeCurrencySummary = chartCurrency === 'SAR' ? sarSummary : bdtSummary;
+  // Chart data strictly for selected single currency (never mixing currencies)
+  const activeCurrencySummary = periodSummaries[chartCurrency] ?? { income: 0, expense: 0, savings: 0 };
 
   const trendSeries = useMemo(() => {
     if (periodMode === 'all') {
@@ -384,25 +392,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             onNotify={onNotify}
           />
         </div>
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {(
-          [
-            { curr: 'SAR' as Currency, title: t.reports.sarSummary, data: sarSummary },
-            { curr: 'BDT' as Currency, title: t.reports.bdtSummary, data: bdtSummary },
-          ] as const
-        ).map(({ curr, title, data }) => (
+        <div className={`grid grid-cols-1 gap-4 ${activeCurrencies.length >= 3 ? 'md:grid-cols-2 xl:grid-cols-3' : 'lg:grid-cols-2'}`}>
+        {activeCurrencies.map((curr) => {
+          const data = periodSummaries[curr] ?? { income: 0, expense: 0, savings: 0 };
+          const title = `${getCurrencyName(curr, language)} (${curr})`;
+          return (
           <div
             key={curr}
             className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]"
           >
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-neutral-800 dark:text-neutral-100">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="min-w-0 truncate text-sm font-semibold text-neutral-800 dark:text-neutral-100">
                 {title} · {periodDisplayLabel}
               </h2>
               <button
                 type="button"
                 onClick={() => setChartCurrency(curr)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
                   chartCurrency === curr
                     ? 'bg-emerald-700 text-white dark:bg-emerald-600'
                     : 'text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/60'
@@ -438,7 +444,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
             </div>
           </div>
-        ))}
+          );
+        })}
         </div>
       </div>
 
@@ -646,27 +653,29 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
 
           <div className="space-y-4">
-            {(['SAR', 'BDT'] as const).map((curr) => (
-              <div key={curr}>
-                <p className="mb-2 text-xs font-semibold text-neutral-500 dark:text-neutral-400">
-                  {curr}
-                </p>
-                <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                  {accounts
-                    .filter((a) => a.currency === curr)
-                    .map((acc) => (
-                      <div key={acc.id} className="flex items-start justify-between gap-3 py-2.5 text-sm">
-                        <span className="min-w-0 flex-1 break-words font-medium leading-snug text-neutral-800 dark:text-neutral-200">
-                          {acc.name}
-                        </span>
-                        <span className="shrink-0 whitespace-nowrap font-mono font-semibold leading-snug tabular-nums text-neutral-900 dark:text-neutral-100">
-                          {formatMoney(balances[acc.id] ?? 0, curr, currencyDisplay)}
-                        </span>
-                      </div>
-                    ))}
+            {activeCurrencies
+              .filter((curr) => accounts.some((a) => a.currency === curr))
+              .map((curr) => (
+                <div key={curr}>
+                  <p className="mb-2 text-xs font-semibold text-neutral-500 dark:text-neutral-400">
+                    {curr}
+                  </p>
+                  <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                    {accounts
+                      .filter((a) => a.currency === curr)
+                      .map((acc) => (
+                        <div key={acc.id} className="flex items-start justify-between gap-3 py-2.5 text-sm">
+                          <span className="min-w-0 flex-1 break-words font-medium leading-snug text-neutral-800 dark:text-neutral-200">
+                            {acc.name}
+                          </span>
+                          <span className="shrink-0 whitespace-nowrap font-mono font-semibold leading-snug tabular-nums text-neutral-900 dark:text-neutral-100">
+                            {formatMoney(balances[acc.id] ?? 0, curr, currencyDisplay)}
+                          </span>
+                        </div>
+                      ))}
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
           </div>
         </section>
       </div>

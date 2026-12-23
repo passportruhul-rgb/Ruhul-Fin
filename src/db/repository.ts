@@ -3,6 +3,7 @@ import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { FinanceDatabase, Language, ThemeMode } from '../types/finance';
 import { createDefaultAccounts, createDefaultCategories, createEmptyDatabase, createSeedDatabase, SCHEMA_VERSION } from './seed';
+import { isValidCurrencyCode, normalizeCurrency } from '../utils/currencies';
 
 export type StorageMode = 'cloud' | 'offline';
 export type AutoBackupInterval = 'off' | 'daily' | 'weekly' | 'monthly';
@@ -158,7 +159,20 @@ function hydrateDatabase(parsed: Partial<FinanceDatabase>): FinanceDatabase {
       language: parsed.settings?.language === 'bn' ? 'bn' : 'en',
       theme: parsed.settings?.theme === 'dark' ? 'dark' : 'light',
       currencyDisplay: parsed.settings?.currencyDisplay === 'symbol' ? 'symbol' : 'code',
-      defaultCurrency: parsed.settings?.defaultCurrency === 'BDT' ? 'BDT' : 'SAR',
+      defaultCurrency: normalizeCurrency(parsed.settings?.defaultCurrency, 'SAR'),
+      overviewCurrencies: Array.isArray(parsed.settings?.overviewCurrencies)
+        ? parsed.settings.overviewCurrencies.filter(isValidCurrencyCode)
+        : undefined,
+      overviewMaxCurrencies:
+        typeof parsed.settings?.overviewMaxCurrencies === 'number' && parsed.settings.overviewMaxCurrencies >= 0
+          ? parsed.settings.overviewMaxCurrencies
+          : undefined,
+      overviewHiddenAccountIds: Array.isArray(parsed.settings?.overviewHiddenAccountIds)
+        ? parsed.settings.overviewHiddenAccountIds.filter((id): id is string => typeof id === 'string')
+        : undefined,
+      overviewSummaryCurrency: isValidCurrencyCode(parsed.settings?.overviewSummaryCurrency)
+        ? parsed.settings.overviewSummaryCurrency
+        : undefined,
     },
   };
 }
@@ -199,6 +213,30 @@ export function saveDatabase(db: FinanceDatabase): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Reads previously cached Cloud Mode data without injecting sample records.
+ * Allows instant first paint while Firestore syncs silently in the background.
+ */
+export function readCachedCloudDatabase(): FinanceDatabase | null {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<FinanceDatabase>;
+    if (!isValidDatabaseShape(parsed)) return null;
+    return hydrateDatabase(parsed);
+  } catch {
+    return null;
+  }
+}
+
+export function clearCachedCloudDatabase(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -387,7 +425,20 @@ export function parseAndValidateBackup(jsonText: string): {
         language: parsed.settings?.language === 'bn' ? 'bn' : 'en',
         theme: parsed.settings?.theme === 'dark' ? 'dark' : 'light',
         currencyDisplay: parsed.settings?.currencyDisplay === 'symbol' ? 'symbol' : 'code',
-        defaultCurrency: parsed.settings?.defaultCurrency === 'BDT' ? 'BDT' : 'SAR',
+        defaultCurrency: normalizeCurrency(parsed.settings?.defaultCurrency, 'SAR'),
+        overviewCurrencies: Array.isArray(parsed.settings?.overviewCurrencies)
+          ? parsed.settings.overviewCurrencies.filter(isValidCurrencyCode)
+          : undefined,
+        overviewMaxCurrencies:
+          typeof parsed.settings?.overviewMaxCurrencies === 'number' && parsed.settings.overviewMaxCurrencies >= 0
+            ? parsed.settings.overviewMaxCurrencies
+            : undefined,
+        overviewHiddenAccountIds: Array.isArray(parsed.settings?.overviewHiddenAccountIds)
+          ? parsed.settings.overviewHiddenAccountIds.filter((id): id is string => typeof id === 'string')
+          : undefined,
+        overviewSummaryCurrency: isValidCurrencyCode(parsed.settings?.overviewSummaryCurrency)
+          ? parsed.settings.overviewSummaryCurrency
+          : undefined,
       },
     };
     return { valid: true, data: sanitized };

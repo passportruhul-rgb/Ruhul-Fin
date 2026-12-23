@@ -1,8 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { toPng } from 'html-to-image';
-import { jsPDF } from 'jspdf';
+import type { jsPDF as JsPdfInstance } from 'jspdf';
 
 interface ExportOptions {
   element: HTMLElement;
@@ -289,6 +288,7 @@ async function captureElementPng({ element, isDark, title }: Omit<ExportOptions,
     const totalWidth = Math.ceil(wrapper.offsetWidth);
     const totalHeight = Math.ceil(wrapper.scrollHeight);
 
+    const { toPng } = await import('html-to-image');
     return await toPng(wrapper, {
       backgroundColor: bg,
       cacheBust: true,
@@ -460,7 +460,8 @@ export async function shareElementAsImage({ element, filename, isDark, title }: 
   return false;
 }
 
-async function buildPdfFromDataUrl(dataUrl: string, isDark: boolean): Promise<jsPDF> {
+async function buildPdfFromDataUrl(dataUrl: string, isDark: boolean): Promise<JsPdfInstance> {
+  const { jsPDF } = await import('jspdf');
   const img = new Image();
   await new Promise<void>((resolve, reject) => {
     img.onload = () => resolve();

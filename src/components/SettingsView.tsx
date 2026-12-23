@@ -28,6 +28,13 @@ import {
 } from '../types/finance';
 import { Translations } from '../i18n/translations';
 import { formatMoney } from '../utils/finance';
+import {
+  getActiveCurrencies,
+  getCurrencyInfo,
+  getCurrencyName,
+  getGroupedCurrencies,
+  REGION_LABELS,
+} from '../utils/currencies';
 
 interface SettingsViewProps {
   accounts: Account[];
@@ -114,11 +121,72 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [catTab, setCatTab] = useState<'income' | 'expense'>('expense');
   const [catName, setCatName] = useState('');
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
+  const [addOverviewCurr, setAddOverviewCurr] = useState<Currency>('USD');
+
+  const isBn = settings.language === 'bn';
+  const groupedCurrencies = getGroupedCurrencies();
+  const activeCurrencies = getActiveCurrencies({
+    accounts,
+    defaultCurrency: settings.defaultCurrency,
+    extraCurrencies: settings.overviewCurrencies,
+  });
+  const selectedOverviewCurrencies =
+    settings.overviewCurrencies && settings.overviewCurrencies.length > 0
+      ? settings.overviewCurrencies
+      : activeCurrencies;
+  const hiddenAccountSet = new Set(settings.overviewHiddenAccountIds ?? []);
+
+  const toggleOverviewCurrency = (curr: Currency) => {
+    const exists = selectedOverviewCurrencies.includes(curr);
+    let next: Currency[];
+    if (exists) {
+      if (selectedOverviewCurrencies.length <= 1) return; // keep at least 1
+      next = selectedOverviewCurrencies.filter((c) => c !== curr);
+    } else {
+      next = [...selectedOverviewCurrencies, curr];
+    }
+    const nextSummary =
+      settings.overviewSummaryCurrency && next.includes(settings.overviewSummaryCurrency)
+        ? settings.overviewSummaryCurrency
+        : next[0];
+    onUpdateSettings({
+      overviewCurrencies: next,
+      overviewSummaryCurrency: nextSummary,
+    });
+  };
+
+  const handleAddOverviewCurrency = (curr: Currency) => {
+    if (selectedOverviewCurrencies.includes(curr)) return;
+    onUpdateSettings({
+      overviewCurrencies: [...selectedOverviewCurrencies, curr],
+    });
+  };
+
+  const toggleOverviewAccount = (accountId: string) => {
+    const next = new Set(hiddenAccountSet);
+    if (next.has(accountId)) next.delete(accountId);
+    else next.add(accountId);
+    onUpdateSettings({ overviewHiddenAccountIds: Array.from(next) });
+  };
+
+  const renderCurrencyOptions = () =>
+    groupedCurrencies.map((group) => (
+      <optgroup
+        key={group.region}
+        label={isBn ? REGION_LABELS[group.region].bn : REGION_LABELS[group.region].en}
+      >
+        {group.items.map((item) => (
+          <option key={item.code} value={item.code}>
+            {item.code} — {isBn ? item.nameBn : item.nameEn} ({item.symbol})
+          </option>
+        ))}
+      </optgroup>
+    ));
 
   const resetAccForm = () => {
     setEditingAccId(null);
     setAccName('');
-    setAccCurrency('SAR');
+    setAccCurrency(settings.defaultCurrency || 'SAR');
     setAccType('bank');
     setAccOpening('0');
     setAccNotes('');
@@ -380,26 +448,186 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* Default Currency */}
         <div>
-          <p className="mb-2 text-xs font-semibold text-neutral-600 dark:text-neutral-300">
+          <label
+            htmlFor="settings-default-currency"
+            className="mb-2 block text-xs font-semibold text-neutral-600 dark:text-neutral-300"
+          >
             {t.settings.defaultCurrency}
+          </label>
+          <select
+            id="settings-default-currency"
+            value={settings.defaultCurrency}
+            onChange={(e) => onUpdateSettings({ defaultCurrency: e.target.value as Currency })}
+            className={inputClass}
+          >
+            {renderCurrencyOptions()}
+          </select>
+        </div>
+      </section>
+
+      {/* Financial Overview Customization */}
+      <section className="space-y-5 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
+        <div>
+          <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
+            {isBn
+              ? 'ফাইন্যান্সিয়াল ওভারভিউ কাস্টমাইজ করুন'
+              : 'Financial Overview Display'}
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+            {isBn
+              ? 'হোম পেজে কোন কোন কারেন্সি কার্ড দেখা যাবে, একসাথে কয়টি দেখা যাবে, ৬টি বক্সে কোন কারেন্সির হিসাব দেখাবে এবং কোন কোন ব্যাংক থাকবে তা এখান থেকে ঠিক করুন।'
+              : 'Choose which currencies, how many cards at once, which summary currency powers the 6 metric boxes, and which accounts appear on Home.'}
           </p>
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800">
-            {(['SAR', 'BDT'] as const).map((curr) => (
-              <button
-                key={curr}
-                type="button"
-                onClick={() => onUpdateSettings({ defaultCurrency: curr })}
-                className={`min-h-[38px] rounded-lg text-sm font-semibold transition-colors ${
-                  settings.defaultCurrency === curr
-                    ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
-                    : 'text-neutral-600 dark:text-neutral-300'
-                }`}
+        </div>
+
+        {/* Select currencies to show on Overview */}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-neutral-700 dark:text-neutral-200">
+              {isBn ? 'ওভারভিউতে যে কারেন্সিগুলো দেখা যাবে' : 'Currencies shown on Overview'}
+            </p>
+            <div className="flex items-center gap-1.5">
+              <select
+                value={addOverviewCurr}
+                onChange={(e) => setAddOverviewCurr(e.target.value)}
+                aria-label={isBn ? 'নতুন কারেন্সি যোগ করুন' : 'Add currency to overview'}
+                className="min-h-[34px] max-w-[180px] rounded-lg border border-neutral-200 bg-neutral-50 px-2 text-xs text-neutral-800 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200"
               >
-                {curr}
+                {renderCurrencyOptions()}
+              </select>
+              <button
+                type="button"
+                onClick={() => handleAddOverviewCurrency(addOverviewCurr)}
+                className="min-h-[34px] rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600 whitespace-nowrap"
+              >
+                {isBn ? '+ যোগ' : '+ Add'}
               </button>
-            ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {Array.from(new Set([...selectedOverviewCurrencies, ...activeCurrencies])).map((curr) => {
+              const info = getCurrencyInfo(curr);
+              const active = selectedOverviewCurrencies.includes(curr);
+              return (
+                <button
+                  key={curr}
+                  type="button"
+                  onClick={() => toggleOverviewCurrency(curr)}
+                  className={`min-h-[36px] rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    active
+                      ? 'border-emerald-700 bg-emerald-700 text-white dark:border-emerald-600 dark:bg-emerald-600'
+                      : 'border-neutral-200 bg-neutral-50 text-neutral-700 hover:border-emerald-300 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-300'
+                  }`}
+                >
+                  {info.code} · {info.symbol}
+                </button>
+              );
+            })}
           </div>
         </div>
+
+        {/* How many currency cards at once & 6-box summary currency */}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <p className="mb-2 text-xs font-semibold text-neutral-700 dark:text-neutral-200">
+              {isBn ? 'একসাথে কয়টি কারেন্সি কার্ড দেখাবে' : 'Max currency cards shown at once'}
+            </p>
+            <div className="grid grid-cols-6 gap-1 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800">
+              {[
+                { val: 1, label: '1' },
+                { val: 2, label: '2' },
+                { val: 3, label: '3' },
+                { val: 4, label: '4' },
+                { val: 6, label: '6' },
+                { val: 0, label: isBn ? 'সব' : 'All' },
+              ].map((opt) => {
+                const currentVal = settings.overviewMaxCurrencies ?? 0;
+                return (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    onClick={() => onUpdateSettings({ overviewMaxCurrencies: opt.val })}
+                    className={`min-h-[34px] rounded-lg text-xs font-semibold transition-colors ${
+                      currentVal === opt.val
+                        ? 'bg-emerald-700 text-white dark:bg-emerald-600'
+                        : 'text-neutral-600 dark:text-neutral-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="settings-summary-currency"
+              className="mb-2 block text-xs font-semibold text-neutral-700 dark:text-neutral-200"
+            >
+              {isBn
+                ? '৬টি সারসংক্ষেপ বক্সের প্রধান কারেন্সি'
+                : 'Primary currency for 6-box summary'}
+            </label>
+            <select
+              id="settings-summary-currency"
+              value={
+                settings.overviewSummaryCurrency &&
+                selectedOverviewCurrencies.includes(settings.overviewSummaryCurrency)
+                  ? settings.overviewSummaryCurrency
+                  : selectedOverviewCurrencies[0]
+              }
+              onChange={(e) => onUpdateSettings({ overviewSummaryCurrency: e.target.value })}
+              className={inputClass}
+            >
+              {Array.from(new Set([...selectedOverviewCurrencies, ...activeCurrencies])).map((curr) => (
+                <option key={curr} value={curr}>
+                  {curr} — {getCurrencyName(curr, settings.language)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Which accounts/banks appear in Dashboard */}
+        {accounts.length > 0 && (
+          <div className="space-y-2 border-t border-neutral-100 pt-4 dark:border-neutral-800">
+            <p className="text-xs font-semibold text-neutral-700 dark:text-neutral-200">
+              {isBn
+                ? 'ওভারভিউতে যে ব্যাংক ও ওয়ালেট দেখা যাবে'
+                : 'Banks & wallets shown on Overview'}
+            </p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {accounts.map((acc) => {
+                const visible = !hiddenAccountSet.has(acc.id);
+                return (
+                  <label
+                    key={acc.id}
+                    className={`flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs transition-colors ${
+                      visible
+                        ? 'border-emerald-200 bg-emerald-50/50 text-neutral-900 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-neutral-100'
+                        : 'border-neutral-200 bg-neutral-50 text-neutral-500 dark:border-neutral-800 dark:bg-[#0D1612] dark:text-neutral-400'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={visible}
+                        onChange={() => toggleOverviewAccount(acc.id)}
+                        className="h-4 w-4 shrink-0 rounded accent-emerald-700"
+                      />
+                      <span className="truncate font-medium">{acc.name}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
+                      {acc.currency}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Bank Accounts & Wallets Management */}
@@ -450,8 +678,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onChange={(e) => setAccCurrency(e.target.value as Currency)}
                   className={inputClass}
                 >
-                  <option value="SAR">SAR</option>
-                  <option value="BDT">BDT</option>
+                  {renderCurrencyOptions()}
                 </select>
               </div>
               <div>

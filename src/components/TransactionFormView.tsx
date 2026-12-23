@@ -22,6 +22,7 @@ import {
 } from '../types/finance';
 import { Translations } from '../i18n/translations';
 import { computeLoanMetrics, formatMoney, getTodayIso } from '../utils/finance';
+import { getActiveCurrencies, getCurrencyName } from '../utils/currencies';
 
 export interface UnifiedEntrySubmitPayload {
   mode: UnifiedEntryMode;
@@ -44,11 +45,13 @@ export interface UnifiedEntrySubmitPayload {
 
 export interface RemittanceBridgePayload {
   date: string;
-  sarAccountId: string;
-  sarCategoryId?: string;
-  sarAmount: number;
-  bdtAccountId: string;
-  bdtAmount: number;
+  fromCurrency: Currency;
+  fromAccountId: string;
+  fromCategoryId?: string;
+  fromAmount: number;
+  toCurrency: Currency;
+  toAccountId: string;
+  toAmount: number;
   description: string;
   notes?: string;
 }
@@ -123,14 +126,26 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const [dueDate, setDueDate] = useState<string>('');
   const [noAccountImpact, setNoAccountImpact] = useState<boolean>(false);
 
-  // SAR -> BDT Remittance bridge state
-  const bdtAccounts = useMemo(
-    () => accounts.filter((a) => a.currency === 'BDT'),
-    [accounts]
+  // Active currencies across accounts, loans, investments, and defaultCurrency
+  const activeCurrencies = useMemo(
+    () => getActiveCurrencies({ accounts, loans, investments, defaultCurrency }),
+    [accounts, loans, investments, defaultCurrency]
   );
+
+  // Cross-currency Remittance bridge state (prioritizes BDT accounts when sending from foreign currency)
+  const targetAccounts = useMemo(() => {
+    const others = accounts.filter((a) => a.currency !== currency);
+    return [...others].sort((a, b) => {
+      if (a.currency === 'BDT' && b.currency !== 'BDT') return -1;
+      if (b.currency === 'BDT' && a.currency !== 'BDT') return 1;
+      return a.currency.localeCompare(b.currency);
+    });
+  }, [accounts, currency]);
   const [creditBdt, setCreditBdt] = useState<boolean>(true);
-  const [bdtAccountId, setBdtAccountId] = useState<string>(() => bdtAccounts[0]?.id ?? '');
+  const [bdtAccountId, setBdtAccountId] = useState<string>(() => targetAccounts[0]?.id ?? '');
   const [bdtAmount, setBdtAmount] = useState<string>('');
+  const selectedTargetAccount = targetAccounts.find((a) => a.id === bdtAccountId);
+  const targetCurrency: Currency = selectedTargetAccount?.currency ?? 'BDT';
 
   const isLoanMode = mode === 'loan_given' || mode === 'loan_taken' || mode === 'loan_repay';
   const isInvMode = mode === 'inv_principal' || mode === 'inv_return' || mode === 'inv_profit' || mode === 'inv_loss';
@@ -170,24 +185,23 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const showRemittanceBridge =
     !editingTransaction &&
     mode === 'expense' &&
-    currency === 'SAR' &&
     isRemittanceCategory &&
-    bdtAccounts.length > 0;
+    targetAccounts.length > 0;
 
   const computedExchangeRate = useMemo(() => {
-    const sarVal = Number(amount);
-    const bdtVal = Number(bdtAmount);
-    if (!Number.isFinite(sarVal) || sarVal <= 0 || !Number.isFinite(bdtVal) || bdtVal <= 0) {
+    const fromVal = Number(amount);
+    const toVal = Number(bdtAmount);
+    if (!Number.isFinite(fromVal) || fromVal <= 0 || !Number.isFinite(toVal) || toVal <= 0) {
       return null;
     }
-    return Math.round((bdtVal / sarVal) * 10000) / 10000;
+    return Math.round((toVal / fromVal) * 10000) / 10000;
   }, [amount, bdtAmount]);
 
   useEffect(() => {
-    if (!bdtAccounts.some((a) => a.id === bdtAccountId)) {
-      setBdtAccountId(bdtAccounts[0]?.id ?? '');
+    if (!targetAccounts.some((a) => a.id === bdtAccountId)) {
+      setBdtAccountId(targetAccounts[0]?.id ?? '');
     }
-  }, [bdtAccounts, bdtAccountId]);
+  }, [targetAccounts, bdtAccountId]);
 
   const resetFormFields = (
     nextMode: UnifiedEntryMode = mode,
@@ -328,9 +342,8 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       case 'income':
         return `${selectedCategory?.name ?? (isBn ? 'আয়ের খাত' : 'Income')} → ${accName} (+)`;
       case 'expense':
-        if (showRemittanceBridge && creditBdt && computedExchangeRate && bdtAccountId) {
-          const bdtAccName = bdtAccounts.find((a) => a.id === bdtAccountId)?.name ?? 'BDT Bank';
-          return `${accName} (-) ${amount} SAR → ${bdtAccName} (+) ${bdtAmount} BDT · @ ${computedExchangeRate} BDT/SAR`;
+        if (showRemittanceBridge && creditBdt && computedExchangeRate && selectedTargetAccount) {
+          return `${accName} (-) ${amount} ${currency} → ${selectedTargetAccount.name} (+) ${bdtAmount} ${targetCurrency} · @ ${computedExchangeRate} ${targetCurrency}/${currency}`;
         }
         return `${accName} (-) → ${selectedCategory?.name ?? (isBn ? 'ব্যয়ের খাত' : 'Expense')}`;
       case 'transfer':
@@ -369,7 +382,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           : `${accName} (-) → ${what} (${isBn ? 'বিনিয়োগ লসে যোগ হবে' : 'Auto-added to Investment Loss'})`;
       }
     }
-  }, [mode, selectedAccount, selectedToAccount, selectedCategory, selectedLoan, selectedInv, selectedRefId, newRefName, noAccountImpact, isBn, showRemittanceBridge, creditBdt, computedExchangeRate, bdtAccountId, bdtAccounts, amount, bdtAmount]);
+  }, [mode, selectedAccount, selectedToAccount, selectedCategory, selectedLoan, selectedInv, selectedRefId, newRefName, noAccountImpact, isBn, showRemittanceBridge, creditBdt, computedExchangeRate, selectedTargetAccount, targetCurrency, currency, amount, bdtAmount]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -447,34 +460,36 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           ? `${fromAcc.name} → ${accounts.find((a) => a.id === toAccountId)?.name ?? ''}`
           : selectedCategory?.name ?? (mode === 'income' ? t.actions.income : t.actions.expense);
 
-      // Linked SAR -> BDT remittance pair with auto-calculated exchange rate
+      // Linked cross-currency remittance pair with auto-calculated exchange rate
       if (showRemittanceBridge && creditBdt && bdtAmount.trim()) {
-        const parsedBdt = Number(bdtAmount);
-        if (!Number.isFinite(parsedBdt) || parsedBdt <= 0) {
+        const parsedTarget = Number(bdtAmount);
+        if (!Number.isFinite(parsedTarget) || parsedTarget <= 0) {
           setError(
             isBn
-              ? 'বাংলাদেশে প্রাপ্ত সঠিক BDT টাকার পরিমাণ লিখুন।'
-              : 'Please enter a valid BDT amount received in Bangladesh.'
+              ? `প্রাপ্ত সঠিক ${targetCurrency} পরিমাণ লিখুন।`
+              : `Please enter a valid ${targetCurrency} amount received.`
           );
           return;
         }
-        const targetBdtAcc = bdtAccounts.find((a) => a.id === bdtAccountId);
-        if (!targetBdtAcc) {
+        const targetAcc = targetAccounts.find((a) => a.id === bdtAccountId);
+        if (!targetAcc) {
           setError(
             isBn
-              ? 'বাংলাদেশের একটি BDT ব্যাংক/ওয়ালেট নির্বাচন করুন।'
-              : 'Please select a destination BDT account.'
+              ? 'গন্তব্য ব্যাংক/ওয়ালেট নির্বাচন করুন।'
+              : 'Please select a destination account.'
           );
           return;
         }
         onSaveRemittancePair({
           date: date || getTodayIso(),
-          sarAccountId: fromAcc.id,
-          sarCategoryId: categoryId || undefined,
-          sarAmount: rounded,
-          bdtAccountId: targetBdtAcc.id,
-          bdtAmount: Math.round(parsedBdt * 100) / 100,
-          description: description.trim() || `${fallbackDesc} (${fromAcc.name} → ${targetBdtAcc.name})`,
+          fromCurrency: currency,
+          fromAccountId: fromAcc.id,
+          fromCategoryId: categoryId || undefined,
+          fromAmount: rounded,
+          toCurrency: targetAcc.currency,
+          toAccountId: targetAcc.id,
+          toAmount: Math.round(parsedTarget * 100) / 100,
+          description: description.trim() || `${fallbackDesc} (${fromAcc.name} → ${targetAcc.name})`,
           notes: notes.trim() || undefined,
         });
         resetFormFields(mode, currency, true);
@@ -755,23 +770,48 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         {/* Currency + Date */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <span className={labelClass}>{t.form.currency}</span>
-            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-neutral-200 bg-neutral-50 p-1 dark:border-neutral-700 dark:bg-[#0D1612]">
-              {(['SAR', 'BDT'] as const).map((curr) => (
-                <button
-                  key={curr}
-                  type="button"
-                  onClick={() => setCurrency(curr)}
-                  className={`min-h-[38px] rounded-lg text-sm font-semibold transition-colors ${
-                    currency === curr
-                      ? 'bg-emerald-700 text-white dark:bg-emerald-600'
-                      : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white'
-                  }`}
-                >
-                  {curr}
-                </button>
-              ))}
-            </div>
+            <label htmlFor="tx-currency" className={labelClass}>
+              {t.form.currency}
+            </label>
+            {activeCurrencies.length <= 3 ? (
+              <div
+                className={`grid gap-1.5 rounded-xl border border-neutral-200 bg-neutral-50 p-1 dark:border-neutral-700 dark:bg-[#0D1612] ${
+                  activeCurrencies.length === 1
+                    ? 'grid-cols-1'
+                    : activeCurrencies.length === 2
+                      ? 'grid-cols-2'
+                      : 'grid-cols-3'
+                }`}
+              >
+                {activeCurrencies.map((curr) => (
+                  <button
+                    key={curr}
+                    type="button"
+                    onClick={() => setCurrency(curr)}
+                    className={`min-h-[38px] rounded-lg text-sm font-semibold transition-colors ${
+                      currency === curr
+                        ? 'bg-emerald-700 text-white dark:bg-emerald-600'
+                        : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white'
+                    }`}
+                  >
+                    {curr}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <select
+                id="tx-currency"
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as Currency)}
+                className={inputClass}
+              >
+                {activeCurrencies.map((curr) => (
+                  <option key={curr} value={curr}>
+                    {curr} — {getCurrencyName(curr, language)}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div>
@@ -1099,7 +1139,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           />
         </div>
 
-        {/* Optional SAR -> BDT Remittance Bridge */}
+        {/* Optional Cross-Currency Remittance Bridge (works for ANY foreign currency -> BDT or other currency) */}
         {showRemittanceBridge && (
           <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 dark:border-emerald-900/70 dark:bg-emerald-950/30">
             <label className="flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
@@ -1111,8 +1151,8 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
               />
               <span>
                 {isBn
-                  ? 'বাংলাদেশের BDT ব্যাংকে অটো আয় হিসেবে যোগ করুন (রেটসহ)'
-                  : 'Also credit a Bangladesh BDT account (auto exchange rate)'}
+                  ? `অন্য কারেন্সির (${targetCurrency}) ব্যাংকে অটো আয় হিসেবে যোগ করুন (রেটসহ)`
+                  : `Also credit a ${targetCurrency} destination account (auto exchange rate)`}
               </span>
             </label>
 
@@ -1120,7 +1160,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label htmlFor="remit-bdt-account" className={labelClass}>
-                    {isBn ? 'BDT ব্যাংক / ওয়ালেট (বাংলাদেশ)' : 'BDT Account (Bangladesh)'}
+                    {isBn ? 'গন্তব্য ব্যাংক / ওয়ালেট' : 'Destination Account'}
                   </label>
                   <select
                     id="remit-bdt-account"
@@ -1128,9 +1168,9 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                     onChange={(e) => setBdtAccountId(e.target.value)}
                     className={inputClass}
                   >
-                    {bdtAccounts.map((acc) => (
+                    {targetAccounts.map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.name} (BDT)
+                        {acc.name} ({acc.currency})
                       </option>
                     ))}
                   </select>
@@ -1138,7 +1178,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
 
                 <div>
                   <label htmlFor="remit-bdt-amount" className={labelClass}>
-                    {isBn ? 'বাংলাদেশে প্রাপ্ত টাকা (BDT)' : 'Received Amount (BDT)'}
+                    {isBn ? `প্রাপ্ত পরিমাণ (${targetCurrency})` : `Received Amount (${targetCurrency})`}
                   </label>
                   <input
                     id="remit-bdt-amount"
@@ -1159,7 +1199,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                       {isBn ? 'এই রেমিট্যান্সের অটো রেট:' : 'Auto Exchange Rate:'}
                     </span>
                     <span className="font-mono text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                      1 SAR = {computedExchangeRate} BDT
+                      1 {currency} = {computedExchangeRate} {targetCurrency}
                     </span>
                   </div>
                 )}

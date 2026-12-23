@@ -40,7 +40,7 @@ const REF_BADGE_LABELS: Record<TransactionRefAction, string> = {
   inv_loss: 'Invest Loss',
 };
 
-export const TransactionRow: React.FC<TransactionRowProps> = ({
+export const TransactionRow: React.FC<TransactionRowProps> = React.memo(({
   transaction,
   accounts,
   categories,
@@ -181,15 +181,15 @@ export const TransactionRow: React.FC<TransactionRowProps> = ({
           </p>
           {typeof transaction.exchangeRate === 'number' && transaction.exchangeRate > 0 && (
             <p className="mt-0.5 whitespace-nowrap font-mono text-[10px] font-medium leading-snug tabular-nums text-emerald-700/90 dark:text-emerald-400/90">
-              {transaction.currency === 'BDT'
+              {transaction.type === 'income'
                 ? `@ ${Number(transaction.exchangeRate.toFixed(4))}${
-                    transaction.counterpartAmount
-                      ? ` · ${transaction.counterpartAmount} SAR`
+                    transaction.counterpartAmount && transaction.counterpartCurrency
+                      ? ` · ${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(transaction.counterpartAmount)} ${transaction.counterpartCurrency}`
                       : ''
                   }`
                 : `${
-                    transaction.counterpartAmount
-                      ? `→ ${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(transaction.counterpartAmount)} BDT · `
+                    transaction.counterpartAmount && transaction.counterpartCurrency
+                      ? `→ ${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(transaction.counterpartAmount)} ${transaction.counterpartCurrency} · `
                       : ''
                   }@ ${Number(transaction.exchangeRate.toFixed(4))}`}
             </p>
@@ -228,4 +228,4 @@ export const TransactionRow: React.FC<TransactionRowProps> = ({
       </div>
     </div>
   );
-};
+});

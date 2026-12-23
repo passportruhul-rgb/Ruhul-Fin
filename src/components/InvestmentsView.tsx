@@ -23,6 +23,7 @@ import {
 } from '../utils/finance';
 import { ExportMediaButtons } from './ExportMediaButtons';
 import { sanitizeFilenamePart } from '../utils/exportMedia';
+import { getActiveCurrencies } from '../utils/currencies';
 
 interface InvestmentsViewProps {
   investments: Investment[];
@@ -77,11 +78,14 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   }, [transactions]);
 
   const summaries = useMemo(() => {
-    const out = {
-      SAR: { principal: 0, returned: 0, receivable: 0, profit: 0, loss: 0, netProfit: 0 },
-      BDT: { principal: 0, returned: 0, receivable: 0, profit: 0, loss: 0, netProfit: 0 },
-    };
+    const out: Record<
+      string,
+      { principal: number; returned: number; receivable: number; profit: number; loss: number; netProfit: number }
+    > = {};
     for (const inv of investments) {
+      if (!out[inv.currency]) {
+        out[inv.currency] = { principal: 0, returned: 0, receivable: 0, profit: 0, loss: 0, netProfit: 0 };
+      }
       const m = computeInvestmentMetrics(inv);
       out[inv.currency].principal += inv.principalAmount;
       out[inv.currency].returned += m.returnedPrincipal;
@@ -92,6 +96,12 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     }
     return out;
   }, [investments]);
+
+  const summaryCurrencies = useMemo(() => {
+    const invCurrs = Object.keys(summaries);
+    if (invCurrs.length > 0) return getActiveCurrencies({ investments });
+    return getActiveCurrencies({ accounts }).slice(0, 2);
+  }, [summaries, investments, accounts]);
 
   const visibleInvestments = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -167,64 +177,74 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           />
         </div>
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {(['SAR', 'BDT'] as const).map((curr) => (
-          <div
-            key={curr}
-            className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]"
-          >
-            <p className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
-              {curr} {isBn ? 'বিনিয়োগ সারসংক্ষেপ' : 'Portfolio Summary'}
-            </p>
-            <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
-              <div className="min-w-0">
-                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.investments.principal}</p>
-                <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-neutral-900 dark:text-neutral-100 sm:text-sm">
-                  {formatMoney(summaries[curr].principal, curr, currencyDisplay)}
-                </p>
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.investments.returned}</p>
-                <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-sky-700 dark:text-sky-400 sm:text-sm">
-                  {formatMoney(summaries[curr].returned, curr, currencyDisplay)}
-                </p>
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.investments.receivable}</p>
-                <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-neutral-800 dark:text-neutral-200 sm:text-sm">
-                  {formatMoney(summaries[curr].receivable, curr, currencyDisplay)}
-                </p>
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.investments.profit}</p>
-                <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-emerald-700 dark:text-emerald-400 sm:text-sm">
-                  {formatMoney(summaries[curr].profit, curr, currencyDisplay)}
-                </p>
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">
-                  {isBn ? 'মোট লস' : 'Total Loss'}
-                </p>
-                <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-rose-600 dark:text-rose-400 sm:text-sm">
-                  {formatMoney(summaries[curr].loss, curr, currencyDisplay)}
-                </p>
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">
-                  {isBn ? 'নিট লাভ/লস' : 'Net P/L'}
-                </p>
-                <p
-                  className={`mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums sm:text-sm ${
-                    summaries[curr].netProfit >= 0
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-rose-600 dark:text-rose-400'
-                  }`}
-                >
-                  {formatMoney(summaries[curr].netProfit, curr, currencyDisplay)}
-                </p>
+        {summaryCurrencies.map((curr) => {
+          const item = summaries[curr] ?? {
+            principal: 0,
+            returned: 0,
+            receivable: 0,
+            profit: 0,
+            loss: 0,
+            netProfit: 0,
+          };
+          return (
+            <div
+              key={curr}
+              className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]"
+            >
+              <p className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
+                {curr} {isBn ? 'বিনিয়োগ সারসংক্ষেপ' : 'Portfolio Summary'}
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+                <div className="min-w-0">
+                  <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.investments.principal}</p>
+                  <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-neutral-900 dark:text-neutral-100 sm:text-sm">
+                    {formatMoney(item.principal, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.investments.returned}</p>
+                  <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-sky-700 dark:text-sky-400 sm:text-sm">
+                    {formatMoney(item.returned, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.investments.receivable}</p>
+                  <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-neutral-800 dark:text-neutral-200 sm:text-sm">
+                    {formatMoney(item.receivable, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.investments.profit}</p>
+                  <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-emerald-700 dark:text-emerald-400 sm:text-sm">
+                    {formatMoney(item.profit, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">
+                    {isBn ? 'মোট লস' : 'Total Loss'}
+                  </p>
+                  <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-rose-600 dark:text-rose-400 sm:text-sm">
+                    {formatMoney(item.loss, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">
+                    {isBn ? 'নিট লাভ/লস' : 'Net P/L'}
+                  </p>
+                  <p
+                    className={`mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums sm:text-sm ${
+                      item.netProfit >= 0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {formatMoney(item.netProfit, curr, currencyDisplay)}
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
         </div>
       </div>
 

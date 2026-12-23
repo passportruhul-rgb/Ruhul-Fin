@@ -21,6 +21,7 @@ import {
 } from '../utils/finance';
 import { TransactionRow } from './TransactionRow';
 import { ExportMediaButtons } from './ExportMediaButtons';
+import { getActiveCurrencies } from '../utils/currencies';
 
 interface TransactionsListViewProps {
   accounts: Account[];
@@ -56,6 +57,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
   const [dateMode, setDateMode] = useState<'all' | 'month' | 'year'>('all');
   const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentMonthKey());
   const [selectedYear, setSelectedYear] = useState<string>(String(new Date().getFullYear()));
+  const [visibleCount, setVisibleCount] = useState(60);
 
   const availableYears = useMemo(() => {
     const current = new Date().getFullYear();
@@ -103,18 +105,27 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
       );
   }, [transactions, search, datePrefix, typeFilter, currencyFilter, accountFilter, accounts, categories]);
 
-  // Separate totals for filtered SAR & BDT (never combined)
+  const activeCurrencies = useMemo(
+    () => getActiveCurrencies({ accounts, transactions }),
+    [accounts, transactions]
+  );
+
+  // Separate totals per currency (never combined)
   const totals = useMemo(() => {
-    const result = {
-      SAR: { income: 0, expense: 0 },
-      BDT: { income: 0, expense: 0 },
-    };
+    const result: Record<string, { income: number; expense: number }> = {};
     for (const tx of filtered) {
+      if (!result[tx.currency]) result[tx.currency] = { income: 0, expense: 0 };
       if (isTxCountedAsIncome(tx)) result[tx.currency].income += tx.amount;
       else if (isTxCountedAsExpense(tx)) result[tx.currency].expense += tx.amount;
     }
     return result;
   }, [filtered]);
+
+  const summaryCurrencies = useMemo(() => {
+    if (currencyFilter !== 'all') return [currencyFilter];
+    const present = Object.keys(totals);
+    return present.length > 0 ? present : activeCurrencies.slice(0, 2);
+  }, [currencyFilter, totals, activeCurrencies]);
 
   const handleExportCsv = () => {
     const csv = exportTransactionsCsv(filtered, accounts, categories);
@@ -198,8 +209,11 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
             className="min-h-[40px] rounded-xl border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200"
           >
             <option value="all">{t.transactions.allCurrencies}</option>
-            <option value="SAR">SAR</option>
-            <option value="BDT">BDT</option>
+            {activeCurrencies.map((curr) => (
+              <option key={curr} value={curr}>
+                {curr}
+              </option>
+            ))}
           </select>
 
           <select
@@ -255,33 +269,26 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
       </div>
 
       {/* Filtered independent summary bar */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        {(currencyFilter === 'all' || currencyFilter === 'SAR') && (
-          <div className="flex items-center justify-between rounded-xl border border-neutral-200 bg-white px-4 py-3 text-xs dark:border-neutral-800 dark:bg-[#121D18]">
-            <span className="font-semibold text-neutral-700 dark:text-neutral-200">SAR</span>
-            <div className="flex items-center gap-3 font-mono tabular-nums">
-              <span className="text-emerald-700 dark:text-emerald-400">
-                +{formatMoney(totals.SAR.income, 'SAR', currencyDisplay)}
-              </span>
-              <span className="text-neutral-600 dark:text-neutral-300">
-                -{formatMoney(totals.SAR.expense, 'SAR', currencyDisplay)}
-              </span>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {summaryCurrencies.map((curr) => {
+          const item = totals[curr] ?? { income: 0, expense: 0 };
+          return (
+            <div
+              key={curr}
+              className="flex items-center justify-between rounded-xl border border-neutral-200 bg-white px-4 py-3 text-xs dark:border-neutral-800 dark:bg-[#121D18]"
+            >
+              <span className="font-semibold text-neutral-700 dark:text-neutral-200">{curr}</span>
+              <div className="flex items-center gap-3 font-mono tabular-nums">
+                <span className="text-emerald-700 dark:text-emerald-400">
+                  +{formatMoney(item.income, curr, currencyDisplay)}
+                </span>
+                <span className="text-neutral-600 dark:text-neutral-300">
+                  -{formatMoney(item.expense, curr, currencyDisplay)}
+                </span>
+              </div>
             </div>
-          </div>
-        )}
-        {(currencyFilter === 'all' || currencyFilter === 'BDT') && (
-          <div className="flex items-center justify-between rounded-xl border border-neutral-200 bg-white px-4 py-3 text-xs dark:border-neutral-800 dark:bg-[#121D18]">
-            <span className="font-semibold text-neutral-700 dark:text-neutral-200">BDT</span>
-            <div className="flex items-center gap-3 font-mono tabular-nums">
-              <span className="text-emerald-700 dark:text-emerald-400">
-                +{formatMoney(totals.BDT.income, 'BDT', currencyDisplay)}
-              </span>
-              <span className="text-neutral-600 dark:text-neutral-300">
-                -{formatMoney(totals.BDT.expense, 'BDT', currencyDisplay)}
-              </span>
-            </div>
-          </div>
-        )}
+          );
+        })}
       </div>
 
       {/* List */}
@@ -311,19 +318,34 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
             {t.transactions.noMatches}
           </p>
         ) : (
-          filtered.map((tx) => (
-            <TransactionRow
-              key={tx.id}
-              transaction={tx}
-              accounts={accounts}
-              categories={categories}
-              currencyDisplay={currencyDisplay}
-              onEdit={onEdit}
-              onDelete={onDelete}
-              editLabel={t.actions.edit}
-              deleteLabel={t.actions.delete}
-            />
-          ))
+          <>
+            {filtered.slice(0, visibleCount).map((tx) => (
+              <TransactionRow
+                key={tx.id}
+                transaction={tx}
+                accounts={accounts}
+                categories={categories}
+                currencyDisplay={currencyDisplay}
+                onEdit={onEdit}
+                onDelete={onDelete}
+                editLabel={t.actions.edit}
+                deleteLabel={t.actions.delete}
+              />
+            ))}
+            {filtered.length > visibleCount && (
+              <div className="border-t border-neutral-100 py-3 text-center dark:border-neutral-800">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + 60)}
+                  className="rounded-xl border border-neutral-200 bg-neutral-50 px-5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 dark:border-neutral-700 dark:bg-[#0E1713] dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                >
+                  {language === 'bn'
+                    ? `আরও দেখুন (${filtered.length - visibleCount} টি বাকি)`
+                    : `Show more (${filtered.length - visibleCount} remaining)`}
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, sendPasswordResetEmail, signOut, User } from 'firebase/auth';
 import {
   BarChart3,
@@ -31,6 +31,7 @@ import {
 import {
   AutoBackupInterval,
   BackupExportResult,
+  clearCachedCloudDatabase,
   exportBackupFile,
   exportDatabaseToJson,
   generateId,
@@ -40,6 +41,7 @@ import {
   isAutoBackupDue,
   loadOfflineDatabase,
   parseAndValidateBackup,
+  readCachedCloudDatabase,
   saveAutoBackupRewrite,
   saveDatabase,
   saveOfflineDatabase,
@@ -73,22 +75,49 @@ import {
   formatMoney,
   getTodayIso,
 } from './utils/finance';
+import { getActiveCurrencies, resolveVisibleOverviewCurrencies } from './utils/currencies';
 import { translations } from './i18n/translations';
-import { AuthScreen } from './components/AuthScreen';
-import { PWAInstallButton } from './components/PWAInstallButton';
 import { DashboardView } from './components/DashboardView';
-import {
+import { PWAInstallButton } from './components/PWAInstallButton';
+import type {
   RemittanceBridgePayload,
-  TransactionFormView,
   UnifiedEntrySubmitPayload,
 } from './components/TransactionFormView';
-import { TransactionsListView } from './components/TransactionsListView';
-import { LoansView } from './components/LoansView';
-import { InvestmentsView } from './components/InvestmentsView';
-import { ReportsView } from './components/ReportsView';
-import { SettingsView } from './components/SettingsView';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ToastStack } from './components/ToastStack';
+
+const AuthScreen = lazy(() =>
+  import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }))
+);
+const TransactionFormView = lazy(() =>
+  import('./components/TransactionFormView').then((m) => ({ default: m.TransactionFormView }))
+);
+const TransactionsListView = lazy(() =>
+  import('./components/TransactionsListView').then((m) => ({ default: m.TransactionsListView }))
+);
+const LoansView = lazy(() =>
+  import('./components/LoansView').then((m) => ({ default: m.LoansView }))
+);
+const InvestmentsView = lazy(() =>
+  import('./components/InvestmentsView').then((m) => ({ default: m.InvestmentsView }))
+);
+const ReportsView = lazy(() =>
+  import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+
+function ViewFallback({ label }: { label: string }) {
+  return (
+    <div className="flex min-h-[240px] items-center justify-center">
+      <div className="flex flex-col items-center gap-2 text-neutral-400 dark:text-neutral-500">
+        <div className="h-6 w-6 animate-spin rounded-full border-2 border-emerald-600 border-t-transparent" />
+        <span className="text-xs font-medium">{label}</span>
+      </div>
+    </div>
+  );
+}
 
 interface PendingConfirm {
   title: string;
@@ -112,9 +141,18 @@ export default function App() {
   );
   const autoBackupCheckedRef = useRef(false);
 
-  const [db, setDb] = useState<FinanceDatabase>(() =>
-    getStorageMode() === 'offline' ? loadOfflineDatabase('light', 'en') : createEmptyDatabase('light')
-  );
+  const cachedCloudRef = useRef<FinanceDatabase | null>(null);
+  if (cachedCloudRef.current === null && getStorageMode() === 'cloud') {
+    cachedCloudRef.current = readCachedCloudDatabase();
+  }
+  const hasCachedCloud = Boolean(cachedCloudRef.current);
+
+  const [db, setDb] = useState<FinanceDatabase>(() => {
+    if (getStorageMode() === 'offline') {
+      return loadOfflineDatabase('light', 'en');
+    }
+    return cachedCloudRef.current ?? createEmptyDatabase('light');
+  });
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [formInitialMode, setFormInitialMode] = useState<UnifiedEntryMode>('expense');
   const [formInitialRefId, setFormInitialRefId] = useState<string | undefined>(undefined);
@@ -130,8 +168,8 @@ export default function App() {
     storageModeRef.current = storageMode;
   }, [storageMode]);
 
-  const loadCloudWorkspace = async (nextUser: User) => {
-    setCloudLoading(true);
+  const loadCloudWorkspace = async (nextUser: User, silent = false) => {
+    if (!silent) setCloudLoading(true);
     try {
       const profile = await ensureUserProfile(
         nextUser.uid,
@@ -180,20 +218,44 @@ export default function App() {
         return;
       }
 
-      await loadCloudWorkspace(nextUser);
+      // Sync silently when local cache already rendered the UI immediately
+      await loadCloudWorkspace(nextUser, hasCachedCloud);
     });
     return unsubscribe;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Persist Offline DB locally, or mirror Cloud state for fast reopen
+  // Debounced persist of Offline DB or Cloud cache mirror (keeps typing/taps snappy on large ledgers)
+  const pendingPersistRef = useRef<{ db: FinanceDatabase; mode: StorageMode; hasUser: boolean } | null>(null);
   useEffect(() => {
-    if (storageMode === 'offline') {
-      saveOfflineDatabase(db);
-    } else if (user) {
-      saveDatabase(db);
-    }
+    if (storageMode !== 'offline' && !user) return;
+    pendingPersistRef.current = { db, mode: storageMode, hasUser: Boolean(user) };
+    const timer = window.setTimeout(() => {
+      const pending = pendingPersistRef.current;
+      if (!pending) return;
+      pendingPersistRef.current = null;
+      if (pending.mode === 'offline') saveOfflineDatabase(pending.db);
+      else if (pending.hasUser) saveDatabase(pending.db);
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [db, user, storageMode]);
+
+  useEffect(() => {
+    const flush = () => {
+      const pending = pendingPersistRef.current;
+      if (!pending) return;
+      pendingPersistRef.current = null;
+      if (pending.mode === 'offline') saveOfflineDatabase(pending.db);
+      else if (pending.hasUser) saveDatabase(pending.db);
+    };
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('beforeunload', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('beforeunload', flush);
+      flush();
+    };
+  }, []);
 
   // Sync Tailwind v4 dark class on <html>
   useEffect(() => {
@@ -251,15 +313,30 @@ export default function App() {
     [db.accounts, db.transactions]
   );
 
-  const sarTotal = useMemo(
-    () => computeCurrencySummary('SAR', db.accounts, db.transactions).balance,
-    [db.accounts, db.transactions]
+  const activeCurrencies = useMemo(
+    () =>
+      getActiveCurrencies({
+        accounts: db.accounts,
+        transactions: db.transactions,
+        loans: db.loans,
+        investments: db.investments,
+        defaultCurrency: db.settings.defaultCurrency,
+        extraCurrencies: db.settings.overviewCurrencies,
+      }),
+    [db.accounts, db.transactions, db.loans, db.investments, db.settings.defaultCurrency, db.settings.overviewCurrencies]
   );
 
-  const bdtTotal = useMemo(
-    () => computeCurrencySummary('BDT', db.accounts, db.transactions).balance,
-    [db.accounts, db.transactions]
-  );
+  const sidebarBalances = useMemo(() => {
+    const visible = resolveVisibleOverviewCurrencies(
+      activeCurrencies,
+      db.settings.overviewCurrencies,
+      db.settings.overviewMaxCurrencies
+    );
+    return visible.map((curr) => ({
+      curr,
+      balance: computeCurrencySummary(curr, db.accounts, db.transactions).balance,
+    }));
+  }, [activeCurrencies, db.settings.overviewCurrencies, db.settings.overviewMaxCurrencies, db.accounts, db.transactions]);
 
   const transactionCountByAccount = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -330,7 +407,11 @@ export default function App() {
       confirmLabel: db.settings.language === 'bn' ? 'লগআউট' : 'Sign Out',
       onConfirm: async () => {
         setPendingConfirm(null);
+        pendingPersistRef.current = null;
+        clearCachedCloudDatabase();
+        cachedCloudRef.current = null;
         await signOut(auth);
+        setDb(createEmptyDatabase(db.settings.theme));
         setActiveTab('home');
         setEditingTx(null);
       },
@@ -398,75 +479,75 @@ export default function App() {
     }
   };
 
-  // Linked SAR -> BDT Remittance Pair (independent currencies, per-transaction rate)
+  // Linked Cross-Currency Remittance Pair (independent currencies, per-transaction rate)
   const handleSaveRemittancePair = (payload: RemittanceBridgePayload) => {
     if (!canOperate) return;
-    if (payload.sarAmount <= 0 || payload.bdtAmount <= 0) return;
+    if (payload.fromAmount <= 0 || payload.toAmount <= 0) return;
 
     const now = new Date().toISOString();
-    const rate = Math.round((payload.bdtAmount / payload.sarAmount) * 10000) / 10000;
-    const sarTxId = generateId('tx');
-    const bdtTxId = generateId('tx');
+    const rate = Math.round((payload.toAmount / payload.fromAmount) * 10000) / 10000;
+    const fromTxId = generateId('tx');
+    const toTxId = generateId('tx');
 
-    const sarAcc = db.accounts.find((a) => a.id === payload.sarAccountId);
-    const bdtAcc = db.accounts.find((a) => a.id === payload.bdtAccountId);
-    const bdtIncomeCatId =
+    const fromAcc = db.accounts.find((a) => a.id === payload.fromAccountId);
+    const toAcc = db.accounts.find((a) => a.id === payload.toAccountId);
+    const toIncomeCatId =
       db.categories.find(
         (c) => c.type === 'income' && /remit|রেমিট|hundi|হুন্ডি/i.test(c.name)
       )?.id ?? db.categories.find((c) => c.type === 'income')?.id;
 
     const baseDesc =
       payload.description.trim() ||
-      (sarAcc ? `Remittance from ${sarAcc.name}` : 'Remittance');
+      (fromAcc ? `Remittance from ${fromAcc.name}` : 'Remittance');
 
-    const sarTx: Transaction = {
-      id: sarTxId,
+    const fromTx: Transaction = {
+      id: fromTxId,
       type: 'expense',
       date: payload.date,
-      currency: 'SAR',
-      accountId: payload.sarAccountId,
-      categoryId: payload.sarCategoryId,
-      amount: payload.sarAmount,
+      currency: payload.fromCurrency,
+      accountId: payload.fromAccountId,
+      categoryId: payload.fromCategoryId,
+      amount: payload.fromAmount,
       description: baseDesc,
       notes: payload.notes,
       exchangeRate: rate,
-      linkedPairTxId: bdtTxId,
-      counterpartCurrency: 'BDT',
-      counterpartAmount: payload.bdtAmount,
+      linkedPairTxId: toTxId,
+      counterpartCurrency: payload.toCurrency,
+      counterpartAmount: payload.toAmount,
       createdAt: now,
       updatedAt: now,
     };
 
-    const bdtTx: Transaction = {
-      id: bdtTxId,
+    const toTx: Transaction = {
+      id: toTxId,
       type: 'income',
       date: payload.date,
-      currency: 'BDT',
-      accountId: payload.bdtAccountId,
-      categoryId: bdtIncomeCatId,
-      amount: payload.bdtAmount,
+      currency: payload.toCurrency,
+      accountId: payload.toAccountId,
+      categoryId: toIncomeCatId,
+      amount: payload.toAmount,
       description: baseDesc,
       notes: payload.notes,
       exchangeRate: rate,
-      linkedPairTxId: sarTxId,
-      counterpartCurrency: 'SAR',
-      counterpartAmount: payload.sarAmount,
+      linkedPairTxId: fromTxId,
+      counterpartCurrency: payload.fromCurrency,
+      counterpartAmount: payload.fromAmount,
       createdAt: now,
       updatedAt: now,
     };
 
     setDb((prev) => ({
       ...prev,
-      transactions: [bdtTx, sarTx, ...prev.transactions],
+      transactions: [toTx, fromTx, ...prev.transactions],
     }));
     if (syncUser) {
-      void saveTransactionToCloud(syncUser.uid, sarTx);
-      void saveTransactionToCloud(syncUser.uid, bdtTx);
+      void saveTransactionToCloud(syncUser.uid, fromTx);
+      void saveTransactionToCloud(syncUser.uid, toTx);
     }
     notify(
       db.settings.language === 'bn'
-        ? `${formatMoney(payload.sarAmount, 'SAR', db.settings.currencyDisplay)} → ${formatMoney(payload.bdtAmount, 'BDT', db.settings.currencyDisplay)} (${bdtAcc?.name ?? 'BDT'}) · রেট: ${rate}`
-        : `Saved! ${formatMoney(payload.sarAmount, 'SAR', db.settings.currencyDisplay)} → ${formatMoney(payload.bdtAmount, 'BDT', db.settings.currencyDisplay)} (${bdtAcc?.name ?? 'BDT'}) · Rate: ${rate}`,
+        ? `${formatMoney(payload.fromAmount, payload.fromCurrency, db.settings.currencyDisplay)} → ${formatMoney(payload.toAmount, payload.toCurrency, db.settings.currencyDisplay)} (${toAcc?.name ?? payload.toCurrency}) · রেট: ${rate}`
+        : `Saved! ${formatMoney(payload.fromAmount, payload.fromCurrency, db.settings.currencyDisplay)} → ${formatMoney(payload.toAmount, payload.toCurrency, db.settings.currencyDisplay)} (${toAcc?.name ?? payload.toCurrency}) · Rate: ${rate}`,
       'success'
     );
   };
@@ -1234,8 +1315,8 @@ export default function App() {
     });
   };
 
-  // Loading gate (only when waiting on cloud auth/workspace)
-  if (storageMode === 'cloud' && (!authReady || (user && cloudLoading))) {
+  // Loading gate (skipped when cached cloud data allows instant render)
+  if (storageMode === 'cloud' && !hasCachedCloud && (!authReady || (user && cloudLoading))) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#F6F8F7] dark:bg-[#0A110E]">
         <p className="font-display text-xl font-bold text-emerald-800 dark:text-emerald-400">
@@ -1249,27 +1330,35 @@ export default function App() {
   }
 
   // Auth gate (bypassed completely in Offline / Local Mode)
-  if (storageMode === 'cloud' && !user) {
+  if (storageMode === 'cloud' && authReady && !user) {
     return (
       <>
         <ToastStack toasts={toasts} onDismiss={dismissToast} />
-        <AuthScreen
-          language={db.settings.language}
-          theme={db.settings.theme}
-          onToggleLanguage={() =>
-            handleUpdateSettings({ language: db.settings.language === 'en' ? 'bn' : 'en' })
+        <Suspense
+          fallback={
+            <ViewFallback
+              label={db.settings.language === 'bn' ? 'লোড হচ্ছে...' : 'Loading...'}
+            />
           }
-          onToggleTheme={() =>
-            handleUpdateSettings({ theme: db.settings.theme === 'dark' ? 'light' : 'dark' })
-          }
-          onAuthenticated={() => {
-            notify(
-              db.settings.language === 'bn' ? 'সফলভাবে লগইন হয়েছে।' : 'Signed in successfully.',
-              'success'
-            );
-          }}
-          onUseOffline={handleEnterOfflineMode}
-        />
+        >
+          <AuthScreen
+            language={db.settings.language}
+            theme={db.settings.theme}
+            onToggleLanguage={() =>
+              handleUpdateSettings({ language: db.settings.language === 'en' ? 'bn' : 'en' })
+            }
+            onToggleTheme={() =>
+              handleUpdateSettings({ theme: db.settings.theme === 'dark' ? 'light' : 'dark' })
+            }
+            onAuthenticated={() => {
+              notify(
+                db.settings.language === 'bn' ? 'সফলভাবে লগইন হয়েছে।' : 'Signed in successfully.',
+                'success'
+              );
+            }}
+            onUseOffline={handleEnterOfflineMode}
+          />
+        </Suspense>
       </>
     );
   }
@@ -1346,18 +1435,14 @@ export default function App() {
 
           {/* Compact independent balance strip in sidebar */}
           <div className="mt-4 space-y-2 border-t border-neutral-100 pt-4 dark:border-neutral-800">
-            <div className="flex items-center justify-between px-2 text-xs">
-              <span className="font-medium text-neutral-500 dark:text-neutral-400">SAR</span>
-              <span className="font-mono font-semibold tabular-nums text-neutral-900 dark:text-neutral-100">
-                {formatMoney(sarTotal, 'SAR', db.settings.currencyDisplay)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between px-2 text-xs">
-              <span className="font-medium text-neutral-500 dark:text-neutral-400">BDT</span>
-              <span className="font-mono font-semibold tabular-nums text-neutral-900 dark:text-neutral-100">
-                {formatMoney(bdtTotal, 'BDT', db.settings.currencyDisplay)}
-              </span>
-            </div>
+            {sidebarBalances.map(({ curr, balance }) => (
+              <div key={curr} className="flex items-center justify-between px-2 text-xs">
+                <span className="font-medium text-neutral-500 dark:text-neutral-400">{curr}</span>
+                <span className="font-mono font-semibold tabular-nums text-neutral-900 dark:text-neutral-100">
+                  {formatMoney(balance, curr, db.settings.currencyDisplay)}
+                </span>
+              </div>
+            ))}
           </div>
 
           {/* Account & Quick toggles */}
@@ -1438,8 +1523,8 @@ export default function App() {
 
         {/* Main area */}
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* Compact Mobile Header */}
-          <header className="sticky top-0 z-30 flex h-[50px] items-center justify-between border-b border-neutral-200/80 bg-white/95 px-4 backdrop-blur-md dark:border-neutral-800 dark:bg-[#0E1713]/95 lg:hidden">
+          {/* Compact Mobile Header (opaque for smooth 60fps Android scrolling) */}
+          <header className="sticky top-0 z-30 flex h-[50px] items-center justify-between border-b border-neutral-200 bg-white px-4 dark:border-neutral-800 dark:bg-[#0E1713] lg:hidden">
             <button
               type="button"
               onClick={() => navigateTo('home')}
@@ -1493,6 +1578,11 @@ export default function App() {
                 loans={db.loans}
                 investments={db.investments}
                 currencyDisplay={db.settings.currencyDisplay}
+                defaultCurrency={db.settings.defaultCurrency}
+                overviewCurrencies={db.settings.overviewCurrencies}
+                overviewMaxCurrencies={db.settings.overviewMaxCurrencies}
+                overviewHiddenAccountIds={db.settings.overviewHiddenAccountIds}
+                overviewSummaryCurrency={db.settings.overviewSummaryCurrency}
                 language={db.settings.language}
                 isDark={db.settings.theme === 'dark'}
                 t={t}
@@ -1504,123 +1594,131 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'add' && (
-              <TransactionFormView
-                accounts={db.accounts}
-                categories={db.categories}
-                loans={db.loans}
-                investments={db.investments}
-                defaultCurrency={db.settings.defaultCurrency}
-                language={db.settings.language}
-                initialMode={formInitialMode}
-                initialRefId={formInitialRefId}
-                editingTransaction={editingTx}
-                t={t}
-                onSaveStandard={handleSaveTransaction}
-                onSaveUnified={handleSaveUnifiedEntry}
-                onSaveRemittancePair={handleSaveRemittancePair}
-                onCancelEdit={() => {
-                  setEditingTx(null);
-                  navigateTo('transactions');
-                }}
-                onNotify={notify}
-              />
-            )}
+            <Suspense
+              fallback={
+                <ViewFallback
+                  label={db.settings.language === 'bn' ? 'লোড হচ্ছে...' : 'Loading...'}
+                />
+              }
+            >
+              {activeTab === 'add' && (
+                <TransactionFormView
+                  accounts={db.accounts}
+                  categories={db.categories}
+                  loans={db.loans}
+                  investments={db.investments}
+                  defaultCurrency={db.settings.defaultCurrency}
+                  language={db.settings.language}
+                  initialMode={formInitialMode}
+                  initialRefId={formInitialRefId}
+                  editingTransaction={editingTx}
+                  t={t}
+                  onSaveStandard={handleSaveTransaction}
+                  onSaveUnified={handleSaveUnifiedEntry}
+                  onSaveRemittancePair={handleSaveRemittancePair}
+                  onCancelEdit={() => {
+                    setEditingTx(null);
+                    navigateTo('transactions');
+                  }}
+                  onNotify={notify}
+                />
+              )}
 
-            {activeTab === 'transactions' && (
-              <TransactionsListView
-                accounts={db.accounts}
-                categories={db.categories}
-                transactions={db.transactions}
-                currencyDisplay={db.settings.currencyDisplay}
-                language={db.settings.language}
-                isDark={db.settings.theme === 'dark'}
-                t={t}
-                onEdit={handleEditTransaction}
-                onDelete={handleDeleteTransaction}
-                onNotify={notify}
-              />
-            )}
+              {activeTab === 'transactions' && (
+                <TransactionsListView
+                  accounts={db.accounts}
+                  categories={db.categories}
+                  transactions={db.transactions}
+                  currencyDisplay={db.settings.currencyDisplay}
+                  language={db.settings.language}
+                  isDark={db.settings.theme === 'dark'}
+                  t={t}
+                  onEdit={handleEditTransaction}
+                  onDelete={handleDeleteTransaction}
+                  onNotify={notify}
+                />
+              )}
 
-            {activeTab === 'loans' && (
-              <LoansView
-                loans={db.loans}
-                accounts={db.accounts}
-                transactions={db.transactions}
-                language={db.settings.language}
-                isDark={db.settings.theme === 'dark'}
-                currencyDisplay={db.settings.currencyDisplay}
-                t={t}
-                onOpenUnifiedAdd={handleOpenUnifiedAdd}
-                onDeleteLoan={handleDeleteLoan}
-                onDeleteRepayment={handleDeleteRepayment}
-                onNotify={notify}
-              />
-            )}
+              {activeTab === 'loans' && (
+                <LoansView
+                  loans={db.loans}
+                  accounts={db.accounts}
+                  transactions={db.transactions}
+                  language={db.settings.language}
+                  isDark={db.settings.theme === 'dark'}
+                  currencyDisplay={db.settings.currencyDisplay}
+                  t={t}
+                  onOpenUnifiedAdd={handleOpenUnifiedAdd}
+                  onDeleteLoan={handleDeleteLoan}
+                  onDeleteRepayment={handleDeleteRepayment}
+                  onNotify={notify}
+                />
+              )}
 
-            {activeTab === 'investments' && (
-              <InvestmentsView
-                investments={db.investments}
-                accounts={db.accounts}
-                transactions={db.transactions}
-                language={db.settings.language}
-                isDark={db.settings.theme === 'dark'}
-                currencyDisplay={db.settings.currencyDisplay}
-                t={t}
-                onOpenUnifiedAdd={handleOpenUnifiedAdd}
-                onDeleteInvestment={handleDeleteInvestment}
-                onDeleteEntry={handleDeleteInvestmentEntry}
-                onNotify={notify}
-              />
-            )}
+              {activeTab === 'investments' && (
+                <InvestmentsView
+                  investments={db.investments}
+                  accounts={db.accounts}
+                  transactions={db.transactions}
+                  language={db.settings.language}
+                  isDark={db.settings.theme === 'dark'}
+                  currencyDisplay={db.settings.currencyDisplay}
+                  t={t}
+                  onOpenUnifiedAdd={handleOpenUnifiedAdd}
+                  onDeleteInvestment={handleDeleteInvestment}
+                  onDeleteEntry={handleDeleteInvestmentEntry}
+                  onNotify={notify}
+                />
+              )}
 
-            {activeTab === 'reports' && (
-              <ReportsView
-                accounts={db.accounts}
-                categories={db.categories}
-                transactions={db.transactions}
-                currencyDisplay={db.settings.currencyDisplay}
-                defaultCurrency={db.settings.defaultCurrency}
-                language={db.settings.language}
-                isDark={db.settings.theme === 'dark'}
-                t={t}
-                onNotify={notify}
-              />
-            )}
+              {activeTab === 'reports' && (
+                <ReportsView
+                  accounts={db.accounts}
+                  categories={db.categories}
+                  transactions={db.transactions}
+                  currencyDisplay={db.settings.currencyDisplay}
+                  defaultCurrency={db.settings.defaultCurrency}
+                  language={db.settings.language}
+                  isDark={db.settings.theme === 'dark'}
+                  t={t}
+                  onNotify={notify}
+                />
+              )}
 
-            {activeTab === 'settings' && (
-              <SettingsView
-                accounts={db.accounts}
-                categories={db.categories}
-                settings={db.settings}
-                accountBalances={accountBalances}
-                transactionCountByAccount={transactionCountByAccount}
-                t={t}
-                onUpdateSettings={handleUpdateSettings}
-                onSaveAccount={handleSaveAccount}
-                onDeleteAccount={handleDeleteAccount}
-                onSaveCategory={handleSaveCategory}
-                onDeleteCategory={handleDeleteCategory}
-                onExportJson={handleExportJson}
-                onShareLastBackup={handleShareLastBackup}
-                canShareLastBackup={Boolean(lastBackupExport)}
-                onImportJson={handleImportJson}
-                onRequestResetSample={handleRequestResetSample}
-                onRequestClearAll={handleRequestClearAll}
-                storageMode={storageMode}
-                autoBackupInterval={autoBackupInterval}
-                onChangeAutoBackupInterval={handleChangeAutoBackupInterval}
-                onRunAutoBackupNow={handleRunAutoBackupNow}
-                lastBackupAt={lastBackupAt}
-                lastBackupLocation={lastBackupExport?.location ?? null}
-                onSwitchToCloud={handleSwitchToCloud}
-                onSwitchToOffline={handleEnterOfflineMode}
-                userDisplayName={userDisplayName || user?.displayName || 'User'}
-                userEmail={user?.email || ''}
-                onSendPasswordReset={() => void handleSendPasswordReset()}
-                onSignOut={handleSignOut}
-              />
-            )}
+              {activeTab === 'settings' && (
+                <SettingsView
+                  accounts={db.accounts}
+                  categories={db.categories}
+                  settings={db.settings}
+                  accountBalances={accountBalances}
+                  transactionCountByAccount={transactionCountByAccount}
+                  t={t}
+                  onUpdateSettings={handleUpdateSettings}
+                  onSaveAccount={handleSaveAccount}
+                  onDeleteAccount={handleDeleteAccount}
+                  onSaveCategory={handleSaveCategory}
+                  onDeleteCategory={handleDeleteCategory}
+                  onExportJson={handleExportJson}
+                  onShareLastBackup={handleShareLastBackup}
+                  canShareLastBackup={Boolean(lastBackupExport)}
+                  onImportJson={handleImportJson}
+                  onRequestResetSample={handleRequestResetSample}
+                  onRequestClearAll={handleRequestClearAll}
+                  storageMode={storageMode}
+                  autoBackupInterval={autoBackupInterval}
+                  onChangeAutoBackupInterval={handleChangeAutoBackupInterval}
+                  onRunAutoBackupNow={handleRunAutoBackupNow}
+                  lastBackupAt={lastBackupAt}
+                  lastBackupLocation={lastBackupExport?.location ?? null}
+                  onSwitchToCloud={handleSwitchToCloud}
+                  onSwitchToOffline={handleEnterOfflineMode}
+                  userDisplayName={userDisplayName || user?.displayName || 'User'}
+                  userEmail={user?.email || ''}
+                  onSendPasswordReset={() => void handleSendPasswordReset()}
+                  onSignOut={handleSignOut}
+                />
+              )}
+            </Suspense>
           </main>
         </div>
       </div>
@@ -1628,7 +1726,7 @@ export default function App() {
       {/* Fixed Bottom Navigation Bar (Mobile — all 7 destinations) */}
       <nav
         aria-label="Mobile bottom navigation"
-        className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-neutral-200 bg-white/95 backdrop-blur-md dark:border-neutral-800 dark:bg-[#0E1713]/95 lg:hidden"
+        className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-neutral-200 bg-white dark:border-neutral-800 dark:bg-[#0E1713] lg:hidden"
       >
         <div className="grid h-[58px] grid-cols-7 items-center px-1">
           {navItems.map((item) => {

@@ -17,6 +17,7 @@ import {
 import {
   Account,
   Category,
+  Currency,
   CurrencyDisplay,
   Investment,
   Language,
@@ -25,6 +26,12 @@ import {
   Transaction,
   UnifiedEntryMode,
 } from '../types/finance';
+import {
+  getActiveCurrencies,
+  getCurrencyInfo,
+  getCurrencyName,
+  resolveVisibleOverviewCurrencies,
+} from '../utils/currencies';
 import { Translations } from '../i18n/translations';
 import {
   computeAllAccountBalances,
@@ -47,6 +54,11 @@ interface DashboardViewProps {
   loans: Loan[];
   investments: Investment[];
   currencyDisplay: CurrencyDisplay;
+  defaultCurrency: Currency;
+  overviewCurrencies?: Currency[];
+  overviewMaxCurrencies?: number;
+  overviewHiddenAccountIds?: string[];
+  overviewSummaryCurrency?: Currency;
   language: Language;
   isDark: boolean;
   t: Translations;
@@ -64,6 +76,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   loans,
   investments,
   currencyDisplay,
+  defaultCurrency,
+  overviewCurrencies,
+  overviewMaxCurrencies,
+  overviewHiddenAccountIds,
+  overviewSummaryCurrency,
   language,
   isDark,
   t,
@@ -113,24 +130,51 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ? formatMonthLabel(selectedMonth)
           : selectedYear;
 
-  const sarSummary = useMemo(
-    () => computeCurrencySummary('SAR', accounts, transactions, periodPrefix),
-    [accounts, transactions, periodPrefix]
+  const activeCurrencies = useMemo(
+    () =>
+      getActiveCurrencies({
+        accounts,
+        transactions,
+        loans,
+        investments,
+        defaultCurrency,
+        extraCurrencies: overviewCurrencies,
+      }),
+    [accounts, transactions, loans, investments, defaultCurrency, overviewCurrencies]
   );
 
-  const bdtSummary = useMemo(
-    () => computeCurrencySummary('BDT', accounts, transactions, periodPrefix),
-    [accounts, transactions, periodPrefix]
+  const visibleCurrencies = useMemo(
+    () =>
+      resolveVisibleOverviewCurrencies(
+        activeCurrencies,
+        overviewCurrencies,
+        overviewMaxCurrencies
+      ),
+    [activeCurrencies, overviewCurrencies, overviewMaxCurrencies]
   );
 
-  const sarOpeningTotal = useMemo(
-    () => accounts.filter((a) => a.currency === 'SAR').reduce((sum, a) => sum + a.openingBalance, 0),
-    [accounts]
+  const primarySummaryCurr: Currency = useMemo(() => {
+    if (overviewSummaryCurrency && visibleCurrencies.includes(overviewSummaryCurrency)) {
+      return overviewSummaryCurrency;
+    }
+    return visibleCurrencies[0] ?? defaultCurrency ?? 'SAR';
+  }, [overviewSummaryCurrency, visibleCurrencies, defaultCurrency]);
+
+  const secondarySummaryCurr: Currency | undefined = useMemo(
+    () => visibleCurrencies.find((c) => c !== primarySummaryCurr),
+    [visibleCurrencies, primarySummaryCurr]
   );
 
-  const bdtOpeningTotal = useMemo(
-    () => accounts.filter((a) => a.currency === 'BDT').reduce((sum, a) => sum + a.openingBalance, 0),
-    [accounts]
+  const currencyCards = useMemo(
+    () =>
+      visibleCurrencies.map((curr) => {
+        const summary = computeCurrencySummary(curr, accounts, transactions, periodPrefix);
+        const openingTotal = accounts
+          .filter((a) => a.currency === curr)
+          .reduce((sum, a) => sum + a.openingBalance, 0);
+        return { curr, summary, openingTotal };
+      }),
+    [visibleCurrencies, accounts, transactions, periodPrefix]
   );
 
   const accountBalances = useMemo(
@@ -138,15 +182,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [accounts, transactions]
   );
 
-  const sarAccounts = useMemo(
-    () => accounts.filter((a) => a.currency === 'SAR'),
-    [accounts]
+  const hiddenAccountSet = useMemo(
+    () => new Set(overviewHiddenAccountIds ?? []),
+    [overviewHiddenAccountIds]
   );
 
-  const bdtAccounts = useMemo(
-    () => accounts.filter((a) => a.currency === 'BDT'),
-    [accounts]
-  );
+  const visibleAccountGroups = useMemo(() => {
+    const allowedCurrencies = visibleCurrencies;
+    return allowedCurrencies
+      .map((curr) => ({
+        curr,
+        items: accounts.filter((a) => a.currency === curr && !hiddenAccountSet.has(a.id)),
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [visibleCurrencies, accounts, hiddenAccountSet]);
 
   const recentTransactions = useMemo(() => {
     const q = recentSearch.trim().toLowerCase();
@@ -165,49 +214,51 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       .slice(0, 20);
   }, [transactions, recentSearch, accounts, categories]);
 
-  // Compact overview metrics (strictly separating SAR & BDT)
+  // Compact overview metrics (strictly separating each currency, zero auto-conversion)
   const overviewMetrics = useMemo(() => {
-    const investPrincipal = { SAR: 0, BDT: 0 };
-    const investReceivable = { SAR: 0, BDT: 0 };
-    const investNetPL = { SAR: 0, BDT: 0 };
+    const investPrincipal: Record<string, number> = {};
+    const investReceivable: Record<string, number> = {};
+    const investNetPL: Record<string, number> = {};
     for (const inv of investments) {
       const m = computeInvestmentMetrics(inv);
-      investPrincipal[inv.currency] += inv.principalAmount;
-      investReceivable[inv.currency] += m.remainingReceivable;
-      investNetPL[inv.currency] += m.netProfit;
+      investPrincipal[inv.currency] = (investPrincipal[inv.currency] ?? 0) + inv.principalAmount;
+      investReceivable[inv.currency] = (investReceivable[inv.currency] ?? 0) + m.remainingReceivable;
+      investNetPL[inv.currency] = (investNetPL[inv.currency] ?? 0) + m.netProfit;
     }
 
-    const loanTakenDue = { SAR: 0, BDT: 0 };
-    const loanTakenTotal = { SAR: 0, BDT: 0 };
-    const loanGivenDue = { SAR: 0, BDT: 0 };
-    const loanGivenTotal = { SAR: 0, BDT: 0 };
+    const loanTakenDue: Record<string, number> = {};
+    const loanTakenTotal: Record<string, number> = {};
+    const loanGivenDue: Record<string, number> = {};
+    const loanGivenTotal: Record<string, number> = {};
     for (const loan of loans) {
       const m = computeLoanMetrics(loan);
       if (loan.direction === 'taken') {
-        loanTakenDue[loan.currency] += m.remaining;
-        loanTakenTotal[loan.currency] += loan.amount;
+        loanTakenDue[loan.currency] = (loanTakenDue[loan.currency] ?? 0) + m.remaining;
+        loanTakenTotal[loan.currency] = (loanTakenTotal[loan.currency] ?? 0) + loan.amount;
       } else {
-        loanGivenDue[loan.currency] += m.remaining;
-        loanGivenTotal[loan.currency] += loan.amount;
+        loanGivenDue[loan.currency] = (loanGivenDue[loan.currency] ?? 0) + m.remaining;
+        loanGivenTotal[loan.currency] = (loanGivenTotal[loan.currency] ?? 0) + loan.amount;
       }
     }
 
-    // SAR remittance (SAB, Barq, or any remittance-tagged expense) vs local SAR expenses
+    // Remittance vs local expenses for the selected primary summary currency
     let sabRemit = 0;
     let barqRemit = 0;
     let otherRemit = 0;
-    let localSarExpense = 0;
+    let localExpense = 0;
     const catMap = new Map(categories.map((c) => [c.id, c.name]));
     const accMap = new Map(accounts.map((a) => [a.id, a.name]));
 
     for (const tx of transactions) {
-      if (tx.currency !== 'SAR') continue;
+      if (tx.currency !== primarySummaryCurr) continue;
       if (periodPrefix && !tx.date.startsWith(periodPrefix)) continue;
       if (!isTxCountedAsExpense(tx)) continue;
 
       const catName = tx.categoryId ? catMap.get(tx.categoryId) ?? '' : '';
       const text = `${catName} ${tx.description} ${tx.notes ?? ''}`.toLowerCase();
-      const isRemittance = /remit|রেমিট|hundi|হুন্ডি|দেশে পাঠ|bd send|sent to bd|send home/.test(text);
+      const isRemittance =
+        Boolean(tx.linkedPairTxId) ||
+        /remit|রেমিট|hundi|হুন্ডি|দেশে পাঠ|bd send|sent to bd|send home/.test(text);
 
       if (isRemittance) {
         const accName = (accMap.get(tx.accountId) ?? '').toLowerCase();
@@ -215,7 +266,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         else if (/barq|বার্ক/.test(accName)) barqRemit += tx.amount;
         else otherRemit += tx.amount;
       } else {
-        localSarExpense += tx.amount;
+        localExpense += tx.amount;
       }
     }
 
@@ -229,10 +280,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       loanGivenTotal,
       sabRemit,
       barqRemit,
+      otherRemit,
       totalRemit: sabRemit + barqRemit + otherRemit,
-      localSarExpense,
+      localExpense,
     };
-  }, [investments, loans, transactions, categories, accounts, periodPrefix]);
+  }, [investments, loans, transactions, categories, accounts, periodPrefix, primarySummaryCurr]);
 
   const selectedAccount = selectedAccountId
     ? accounts.find((a) => a.id === selectedAccountId) ?? null
@@ -329,108 +381,142 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
       </div>
 
-      {/* Dual independent currency balance cards (NEVER combined) */}
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-2" aria-label="Independent currency balances">
-        {/* SAR Card — primary emerald anchor */}
-        <div className="rounded-2xl bg-emerald-800 p-6 text-white shadow-sm dark:bg-emerald-900">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <p className="text-xs font-medium text-emerald-100/90">
-                Saudi Riyal · {t.dashboard.totalBalance}
-              </p>
-              <p className="mt-2 font-mono text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">
-                {formatMoney(sarSummary.balance, 'SAR', currencyDisplay)}
-              </p>
-            </div>
-            <span className="text-xs font-semibold tracking-wide text-emerald-100">
-              SAR
-            </span>
-          </div>
+      {/* Independent multi-currency balance cards (NEVER combined) */}
+      <section
+        className={`grid grid-cols-1 gap-4 ${
+          currencyCards.length === 1
+            ? 'lg:grid-cols-1'
+            : currencyCards.length >= 3
+              ? 'md:grid-cols-2 xl:grid-cols-3'
+              : 'lg:grid-cols-2'
+        }`}
+        aria-label="Independent currency balances"
+      >
+        {currencyCards.map(({ curr, summary, openingTotal }, index) => {
+          const isPrimary = index === 0;
+          const currName = getCurrencyName(curr, language);
+          const info = getCurrencyInfo(curr);
+          return (
+            <div
+              key={curr}
+              className={
+                isPrimary
+                  ? 'rounded-2xl bg-emerald-800 p-6 text-white shadow-sm dark:bg-emerald-900'
+                  : 'rounded-2xl border border-neutral-200 bg-white p-6 text-neutral-900 dark:border-neutral-800 dark:bg-[#121D18] dark:text-neutral-50'
+              }
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <p
+                    className={`text-xs font-medium leading-snug ${
+                      isPrimary
+                        ? 'text-emerald-100/90'
+                        : 'text-neutral-500 dark:text-neutral-400'
+                    }`}
+                  >
+                    {currName} · {t.dashboard.totalBalance}
+                  </p>
+                  <p className="mt-2 break-words font-mono text-3xl font-semibold leading-tight tracking-tight tabular-nums sm:text-4xl">
+                    {formatMoney(summary.balance, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <span
+                  className={`shrink-0 text-xs font-semibold tracking-wide ${
+                    isPrimary
+                      ? 'text-emerald-100'
+                      : 'text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  {info.code}
+                </span>
+              </div>
 
-          <div className="mt-6 grid grid-cols-3 gap-x-3 gap-y-2 border-t border-white/15 pt-4">
-            <div className="min-w-0">
-              <p className="text-xs leading-snug text-emerald-100/80">{t.dashboard.totalIncome}</p>
-              <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-white sm:text-base">
-                {formatMoney(sarSummary.income, 'SAR', currencyDisplay)}
-              </p>
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs leading-snug text-emerald-100/80">{t.dashboard.totalExpenses}</p>
-              <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-emerald-50 sm:text-base">
-                {formatMoney(sarSummary.expenses, 'SAR', currencyDisplay)}
-              </p>
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs leading-snug text-emerald-100/80">{t.dashboard.totalSavings}</p>
-              <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-emerald-100 sm:text-base">
-                {formatMoney(sarSummary.savings, 'SAR', currencyDisplay)}
-              </p>
-            </div>
-          </div>
-          {sarOpeningTotal !== 0 && (
-            <p className="mt-3 text-[11px] text-emerald-100/75">
-              {t.form.openingBalance}:{' '}
-              <span className="font-mono tabular-nums">
-                {formatMoney(sarOpeningTotal, 'SAR', currencyDisplay)}
-              </span>
-            </p>
-          )}
-        </div>
-
-        {/* BDT Card — clean light/dark surface */}
-        <div className="rounded-2xl border border-neutral-200 bg-white p-6 text-neutral-900 dark:border-neutral-800 dark:bg-[#121D18] dark:text-neutral-50">
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <p className="text-xs font-medium leading-snug text-neutral-500 dark:text-neutral-400">
-                Bangladeshi Taka · {t.dashboard.totalBalance}
-              </p>
-              <p className="mt-2 break-words font-mono text-3xl font-semibold leading-tight tracking-tight tabular-nums sm:text-4xl">
-                {formatMoney(bdtSummary.balance, 'BDT', currencyDisplay)}
-              </p>
-            </div>
-            <span className="shrink-0 text-xs font-semibold tracking-wide text-emerald-700 dark:text-emerald-400">
-              BDT
-            </span>
-          </div>
-
-          <div className="mt-6 grid grid-cols-3 gap-x-3 gap-y-2 border-t border-neutral-100 pt-4 dark:border-neutral-800">
-            <div className="min-w-0">
-              <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.dashboard.totalIncome}</p>
-              <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-emerald-700 dark:text-emerald-400 sm:text-base">
-                {formatMoney(bdtSummary.income, 'BDT', currencyDisplay)}
-              </p>
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.dashboard.totalExpenses}</p>
-              <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-neutral-800 dark:text-neutral-200 sm:text-base">
-                {formatMoney(bdtSummary.expenses, 'BDT', currencyDisplay)}
-              </p>
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.dashboard.totalSavings}</p>
-              <p
-                className={`mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums sm:text-base ${
-                  bdtSummary.savings >= 0
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-rose-600 dark:text-rose-400'
+              <div
+                className={`mt-6 grid grid-cols-3 gap-x-3 gap-y-2 border-t pt-4 ${
+                  isPrimary
+                    ? 'border-white/15'
+                    : 'border-neutral-100 dark:border-neutral-800'
                 }`}
               >
-                {formatMoney(bdtSummary.savings, 'BDT', currencyDisplay)}
-              </p>
+                <div className="min-w-0">
+                  <p
+                    className={`text-xs leading-snug ${
+                      isPrimary
+                        ? 'text-emerald-100/80'
+                        : 'text-neutral-500 dark:text-neutral-400'
+                    }`}
+                  >
+                    {t.dashboard.totalIncome}
+                  </p>
+                  <p
+                    className={`mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums sm:text-base ${
+                      isPrimary ? 'text-white' : 'text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  >
+                    {formatMoney(summary.income, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p
+                    className={`text-xs leading-snug ${
+                      isPrimary
+                        ? 'text-emerald-100/80'
+                        : 'text-neutral-500 dark:text-neutral-400'
+                    }`}
+                  >
+                    {t.dashboard.totalExpenses}
+                  </p>
+                  <p
+                    className={`mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums sm:text-base ${
+                      isPrimary ? 'text-emerald-50' : 'text-neutral-800 dark:text-neutral-200'
+                    }`}
+                  >
+                    {formatMoney(summary.expenses, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p
+                    className={`text-xs leading-snug ${
+                      isPrimary
+                        ? 'text-emerald-100/80'
+                        : 'text-neutral-500 dark:text-neutral-400'
+                    }`}
+                  >
+                    {t.dashboard.totalSavings}
+                  </p>
+                  <p
+                    className={`mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums sm:text-base ${
+                      isPrimary
+                        ? 'text-emerald-100'
+                        : summary.savings >= 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {formatMoney(summary.savings, curr, currencyDisplay)}
+                  </p>
+                </div>
+              </div>
+              {openingTotal !== 0 && (
+                <p
+                  className={`mt-3 text-[11px] ${
+                    isPrimary
+                      ? 'text-emerald-100/75'
+                      : 'text-neutral-500 dark:text-neutral-400'
+                  }`}
+                >
+                  {t.form.openingBalance}:{' '}
+                  <span className="font-mono tabular-nums">
+                    {formatMoney(openingTotal, curr, currencyDisplay)}
+                  </span>
+                </p>
+              )}
             </div>
-          </div>
-          {bdtOpeningTotal !== 0 && (
-            <p className="mt-3 text-[11px] text-neutral-500 dark:text-neutral-400">
-              {t.form.openingBalance}:{' '}
-              <span className="font-mono tabular-nums">
-                {formatMoney(bdtOpeningTotal, 'BDT', currencyDisplay)}
-              </span>
-            </p>
-          )}
-        </div>
+          );
+        })}
       </section>
 
-      {/* Compact Square Summary Grid (Invest, Loans, Remittance SAB/Barq, Local SAR Expense) */}
+      {/* Compact 6-Square Summary Grid (driven by user's selected overview currency) */}
       <section
         aria-label={language === 'bn' ? 'সংক্ষিপ্ত সারসংক্ষেপ' : 'Key Metrics Summary'}
         className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6"
@@ -449,15 +535,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
             <p className="break-words text-xs font-bold leading-snug text-neutral-900 dark:text-neutral-50">
-              {formatMoney(overviewMetrics.investPrincipal.SAR, 'SAR', currencyDisplay)}
+              {formatMoney(overviewMetrics.investPrincipal[primarySummaryCurr] ?? 0, primarySummaryCurr, currencyDisplay)}
             </p>
-            <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
-              {formatMoney(overviewMetrics.investPrincipal.BDT, 'BDT', currencyDisplay)}
-            </p>
+            {secondarySummaryCurr && (
+              <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
+                {formatMoney(overviewMetrics.investPrincipal[secondarySummaryCurr] ?? 0, secondarySummaryCurr, currencyDisplay)}
+              </p>
+            )}
           </div>
         </button>
 
-        {/* Investment Receivable / Net P/L */}
+        {/* Investment Receivable */}
         <button
           type="button"
           onClick={() => onNavigate('investments')}
@@ -471,11 +559,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
             <p className="break-words text-xs font-bold leading-snug text-neutral-900 dark:text-neutral-50">
-              {formatMoney(overviewMetrics.investReceivable.SAR, 'SAR', currencyDisplay)}
+              {formatMoney(overviewMetrics.investReceivable[primarySummaryCurr] ?? 0, primarySummaryCurr, currencyDisplay)}
             </p>
-            <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
-              {formatMoney(overviewMetrics.investReceivable.BDT, 'BDT', currencyDisplay)}
-            </p>
+            {secondarySummaryCurr && (
+              <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
+                {formatMoney(overviewMetrics.investReceivable[secondarySummaryCurr] ?? 0, secondarySummaryCurr, currencyDisplay)}
+              </p>
+            )}
           </div>
         </button>
 
@@ -493,11 +583,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
             <p className="break-words text-xs font-bold leading-snug text-amber-700 dark:text-amber-400">
-              {formatMoney(overviewMetrics.loanTakenDue.SAR, 'SAR', currencyDisplay)}
+              {formatMoney(overviewMetrics.loanTakenDue[primarySummaryCurr] ?? 0, primarySummaryCurr, currencyDisplay)}
             </p>
-            <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
-              {formatMoney(overviewMetrics.loanTakenDue.BDT, 'BDT', currencyDisplay)}
-            </p>
+            {secondarySummaryCurr && (
+              <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
+                {formatMoney(overviewMetrics.loanTakenDue[secondarySummaryCurr] ?? 0, secondarySummaryCurr, currencyDisplay)}
+              </p>
+            )}
           </div>
         </button>
 
@@ -515,15 +607,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
             <p className="break-words text-xs font-bold leading-snug text-emerald-700 dark:text-emerald-400">
-              {formatMoney(overviewMetrics.loanGivenDue.SAR, 'SAR', currencyDisplay)}
+              {formatMoney(overviewMetrics.loanGivenDue[primarySummaryCurr] ?? 0, primarySummaryCurr, currencyDisplay)}
             </p>
-            <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
-              {formatMoney(overviewMetrics.loanGivenDue.BDT, 'BDT', currencyDisplay)}
-            </p>
+            {secondarySummaryCurr && (
+              <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
+                {formatMoney(overviewMetrics.loanGivenDue[secondarySummaryCurr] ?? 0, secondarySummaryCurr, currencyDisplay)}
+              </p>
+            )}
           </div>
         </button>
 
-        {/* Remittance (SAB & Barq) */}
+        {/* Remittance */}
         <button
           type="button"
           onClick={() => onNavigate('transactions')}
@@ -531,21 +625,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         >
           <div className="flex w-full items-center justify-between gap-1">
             <span className="text-[11px] font-semibold leading-tight text-neutral-500 dark:text-neutral-400">
-              {language === 'bn' ? 'রেমিট্যান্স (SAR)' : 'Remittance'}
+              {language === 'bn'
+                ? `রেমিট্যান্স (${primarySummaryCurr})`
+                : `Remittance (${primarySummaryCurr})`}
             </span>
             <Send className="h-3.5 w-3.5 shrink-0 text-sky-700 dark:text-sky-400" />
           </div>
           <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
             <p className="break-words text-xs font-bold leading-snug text-sky-700 dark:text-sky-400">
-              {formatMoney(overviewMetrics.totalRemit, 'SAR', currencyDisplay)}
+              {formatMoney(overviewMetrics.totalRemit, primarySummaryCurr, currencyDisplay)}
             </p>
             <p className="break-words text-[10px] leading-snug text-neutral-500 dark:text-neutral-400">
-              SAB {Math.round(overviewMetrics.sabRemit)} · Barq {Math.round(overviewMetrics.barqRemit)}
+              {overviewMetrics.sabRemit > 0 || overviewMetrics.barqRemit > 0
+                ? `SAB ${Math.round(overviewMetrics.sabRemit)} · Barq ${Math.round(overviewMetrics.barqRemit)}`
+                : periodLabel}
             </p>
           </div>
         </button>
 
-        {/* Local Expense (SAR) */}
+        {/* Local Expense */}
         <button
           type="button"
           onClick={() => onNavigate('transactions')}
@@ -553,13 +651,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         >
           <div className="flex w-full items-center justify-between gap-1">
             <span className="text-[11px] font-semibold leading-tight text-neutral-500 dark:text-neutral-400">
-              {language === 'bn' ? 'লোকাল খরচ (SAR)' : 'Local Expense'}
+              {language === 'bn'
+                ? `লোকাল খরচ (${primarySummaryCurr})`
+                : `Local Expense (${primarySummaryCurr})`}
             </span>
             <ShoppingBag className="h-3.5 w-3.5 shrink-0 text-neutral-600 dark:text-neutral-300" />
           </div>
           <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
             <p className="break-words text-xs font-bold leading-snug text-neutral-900 dark:text-neutral-50">
-              {formatMoney(overviewMetrics.localSarExpense, 'SAR', currencyDisplay)}
+              {formatMoney(overviewMetrics.localExpense, primarySummaryCurr, currencyDisplay)}
             </p>
             <p className="break-words text-[10px] leading-snug text-neutral-500 dark:text-neutral-400">
               {periodLabel}
@@ -658,87 +758,61 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <div className="space-y-5">
-            {/* SAR Accounts */}
-            <div>
-              <p className="mb-2 text-xs font-semibold text-neutral-500 dark:text-neutral-400">
-                Saudi Riyal (SAR) · {sarAccounts.length}
+            {visibleAccountGroups.length === 0 ? (
+              <p className="py-6 text-center text-xs text-neutral-500 dark:text-neutral-400">
+                {language === 'bn'
+                  ? 'এই ওভারভিউতে কোনো ব্যাংক নির্বাচন করা হয়নি — সেটিংস থেকে বেছে নিন।'
+                  : 'No accounts selected for Overview — customize in Settings.'}
               </p>
-              <div className="divide-y divide-neutral-100 dark:divide-neutral-800/80">
-                {sarAccounts.map((acc) => {
-                  const Icon = AccountTypeIcon(acc.type);
-                  const bal = accountBalances[acc.id] ?? 0;
-                  return (
-                    <button
-                      key={acc.id}
-                      type="button"
-                      onClick={() => setSelectedAccountId(acc.id)}
-                      className="flex min-h-[54px] w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:bg-neutral-50/80 dark:hover:bg-white/[0.02]"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
-                          <Icon className="h-4 w-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                            {acc.name}
-                          </p>
-                          <p className="text-xs capitalize text-neutral-500 dark:text-neutral-400">
-                            {acc.type}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <span className="font-mono text-sm font-semibold tabular-nums text-neutral-900 dark:text-neutral-100">
-                          {formatMoney(bal, 'SAR', currencyDisplay)}
-                        </span>
-                        <ChevronRight className="h-4 w-4 text-neutral-400" />
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* BDT Accounts */}
-            <div>
-              <p className="mb-2 text-xs font-semibold text-neutral-500 dark:text-neutral-400">
-                Bangladeshi Taka (BDT) · {bdtAccounts.length}
-              </p>
-              <div className="divide-y divide-neutral-100 dark:divide-neutral-800/80">
-                {bdtAccounts.map((acc) => {
-                  const Icon = AccountTypeIcon(acc.type);
-                  const bal = accountBalances[acc.id] ?? 0;
-                  return (
-                    <button
-                      key={acc.id}
-                      type="button"
-                      onClick={() => setSelectedAccountId(acc.id)}
-                      className="flex min-h-[54px] w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:bg-neutral-50/80 dark:hover:bg-white/[0.02]"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300">
-                          <Icon className="h-4 w-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                            {acc.name}
-                          </p>
-                          <p className="text-xs capitalize text-neutral-500 dark:text-neutral-400">
-                            {acc.type}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <span className="font-mono text-sm font-semibold tabular-nums text-neutral-900 dark:text-neutral-100">
-                          {formatMoney(bal, 'BDT', currencyDisplay)}
-                        </span>
-                        <ChevronRight className="h-4 w-4 text-neutral-400" />
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            ) : (
+              visibleAccountGroups.map((group, groupIdx) => (
+                <div key={group.curr}>
+                  <p className="mb-2 text-xs font-semibold text-neutral-500 dark:text-neutral-400">
+                    {getCurrencyName(group.curr, language)} ({group.curr}) · {group.items.length}
+                  </p>
+                  <div className="divide-y divide-neutral-100 dark:divide-neutral-800/80">
+                    {group.items.map((acc) => {
+                      const Icon = AccountTypeIcon(acc.type);
+                      const bal = accountBalances[acc.id] ?? 0;
+                      return (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          onClick={() => setSelectedAccountId(acc.id)}
+                          className="flex min-h-[54px] w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:bg-neutral-50/80 dark:hover:bg-white/[0.02]"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <div
+                              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                                groupIdx === 0
+                                  ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                  : 'bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300'
+                              }`}
+                            >
+                              <Icon className="h-4 w-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                                {acc.name}
+                              </p>
+                              <p className="text-xs capitalize text-neutral-500 dark:text-neutral-400">
+                                {acc.type}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <span className="font-mono text-sm font-semibold tabular-nums text-neutral-900 dark:text-neutral-100">
+                              {formatMoney(bal, acc.currency, currencyDisplay)}
+                            </span>
+                            <ChevronRight className="h-4 w-4 text-neutral-400" />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </section>
 
@@ -827,7 +901,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* Account History Drawer/Modal */}
       {selectedAccount && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4"
           onClick={() => setSelectedAccountId(null)}
           role="dialog"
           aria-modal="true"

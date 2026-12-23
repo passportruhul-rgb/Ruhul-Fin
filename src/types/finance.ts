@@ -1,4 +1,4 @@
-export type Currency = 'SAR' | 'BDT';
+export type Currency = string; // ISO 4217 3-letter uppercase code (e.g. 'SAR', 'BDT', 'USD', 'IQD', 'EUR', 'SGD')
 
 export type AccountType = 'bank' | 'wallet' | 'cash';
 
@@ -146,6 +146,10 @@ export interface AppSettings {
   theme: ThemeMode;
   currencyDisplay: CurrencyDisplay;
   defaultCurrency: Currency;
+  overviewCurrencies?: Currency[]; // Ordered currencies shown on Financial Overview
+  overviewMaxCurrencies?: number; // Max cards shown at once (0 or undefined = all selected)
+  overviewHiddenAccountIds?: string[]; // Accounts hidden from Dashboard "Accounts & Wallets" card
+  overviewSummaryCurrency?: Currency; // Primary currency for the 6 compact summary boxes
 }
 
 export interface FinanceDatabase {

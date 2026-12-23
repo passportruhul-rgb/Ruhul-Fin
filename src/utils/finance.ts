@@ -10,6 +10,8 @@ import {
   Transaction,
 } from '../types/finance';
 
+import { getCurrencyInfo } from './currencies';
+
 export function formatMoney(
   amount: number,
   currency: Currency,
@@ -17,17 +19,22 @@ export function formatMoney(
 ): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   const abs = Math.abs(safe);
+  const info = getCurrencyInfo(currency);
+  const hasFraction = Math.abs(abs % 1) > 0.0001;
+  const maxFrac = info.maxDecimals;
+  const minFrac = hasFraction ? Math.min(2, maxFrac) : 0;
   const formatted = new Intl.NumberFormat('en-US', {
-    minimumFractionDigits: abs % 1 === 0 ? 0 : 2,
-    maximumFractionDigits: 2,
+    minimumFractionDigits: minFrac,
+    maximumFractionDigits: maxFrac,
   }).format(abs);
 
   const sign = safe < 0 ? '-' : '';
   if (display === 'symbol') {
-    const symbol = currency === 'BDT' ? '৳' : '﷼';
-    return currency === 'BDT' ? `${sign}${symbol}${formatted}` : `${sign}${formatted} ${symbol}`;
+    return info.symbolPosition === 'prefix'
+      ? `${sign}${info.symbol}${formatted}`
+      : `${sign}${formatted} ${info.symbol}`;
   }
-  return `${sign}${formatted} ${currency}`;
+  return `${sign}${formatted} ${info.code}`;
 }
 
 export function formatCompactMoney(amount: number, currency: Currency): string {

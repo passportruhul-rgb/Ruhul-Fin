@@ -26,6 +26,7 @@ import {
 } from '../utils/finance';
 import { ExportMediaButtons } from './ExportMediaButtons';
 import { sanitizeFilenamePart } from '../utils/exportMedia';
+import { getActiveCurrencies } from '../utils/currencies';
 
 interface LoansViewProps {
   loans: Loan[];
@@ -68,19 +69,23 @@ export const LoansView: React.FC<LoansViewProps> = ({
     return map;
   }, [accounts]);
 
-  // Independent SAR / BDT totals
+  // Independent per-currency totals
   const summary = useMemo(() => {
-    const out = {
-      SAR: { receivable: 0, payable: 0 },
-      BDT: { receivable: 0, payable: 0 },
-    };
+    const out: Record<string, { receivable: number; payable: number }> = {};
     for (const loan of loans) {
+      if (!out[loan.currency]) out[loan.currency] = { receivable: 0, payable: 0 };
       const { remaining } = computeLoanMetrics(loan);
       if (loan.direction === 'given') out[loan.currency].receivable += remaining;
       else out[loan.currency].payable += remaining;
     }
     return out;
   }, [loans]);
+
+  const summaryCurrencies = useMemo(() => {
+    const loanCurrs = Object.keys(summary);
+    if (loanCurrs.length > 0) return getActiveCurrencies({ loans });
+    return getActiveCurrencies({ accounts }).slice(0, 2);
+  }, [summary, loans, accounts]);
 
   const visibleLoans = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -159,35 +164,38 @@ export const LoansView: React.FC<LoansViewProps> = ({
             onNotify={onNotify}
           />
         </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        {(['SAR', 'BDT'] as const).map((curr) => (
-          <div
-            key={curr}
-            className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]"
-          >
-            <p className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
-              {curr} {isBn ? 'বকেয়া সারসংক্ষেপ' : 'Outstanding'}
-            </p>
-            <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2">
-              <div className="min-w-0">
-                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">
-                  {t.loans.given}
-                </p>
-                <p className="mt-1 break-words font-mono text-base font-semibold leading-snug tabular-nums text-emerald-700 dark:text-emerald-400 sm:text-lg">
-                  {formatMoney(summary[curr].receivable, curr, currencyDisplay)}
-                </p>
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">
-                  {t.loans.taken}
-                </p>
-                <p className="mt-1 break-words font-mono text-base font-semibold leading-snug tabular-nums text-amber-700 dark:text-amber-400 sm:text-lg">
-                  {formatMoney(summary[curr].payable, curr, currencyDisplay)}
-                </p>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {summaryCurrencies.map((curr) => {
+          const item = summary[curr] ?? { receivable: 0, payable: 0 };
+          return (
+            <div
+              key={curr}
+              className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]"
+            >
+              <p className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
+                {curr} {isBn ? 'বকেয়া সারসংক্ষেপ' : 'Outstanding'}
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2">
+                <div className="min-w-0">
+                  <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">
+                    {t.loans.given}
+                  </p>
+                  <p className="mt-1 break-words font-mono text-base font-semibold leading-snug tabular-nums text-emerald-700 dark:text-emerald-400 sm:text-lg">
+                    {formatMoney(item.receivable, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">
+                    {t.loans.taken}
+                  </p>
+                  <p className="mt-1 break-words font-mono text-base font-semibold leading-snug tabular-nums text-amber-700 dark:text-amber-400 sm:text-lg">
+                    {formatMoney(item.payable, curr, currencyDisplay)}
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
         </div>
       </div>
 

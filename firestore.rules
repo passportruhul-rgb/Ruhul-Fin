@@ -33,7 +33,7 @@ service cloud.firestore {
     }
 
     function isCurrency(val) {
-      return val == 'SAR' || val == 'BDT';
+      return val is string && val.size() == 3 && val.matches('^[A-Z]{3}$');
     }
 
     function isOptionalString(data, field, maxLen) {
@@ -61,12 +61,16 @@ service cloud.firestore {
 
     function isValidSettings(data, userId) {
       return data.keys().hasAll(['ownerId', 'language', 'theme', 'currencyDisplay', 'defaultCurrency', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'language', 'theme', 'currencyDisplay', 'defaultCurrency', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'language', 'theme', 'currencyDisplay', 'defaultCurrency', 'overviewCurrencies', 'overviewMaxCurrencies', 'overviewHiddenAccountIds', 'overviewSummaryCurrency', 'updatedAt'])
         && data.ownerId == userId
         && (data.language == 'en' || data.language == 'bn')
         && (data.theme == 'light' || data.theme == 'dark')
         && (data.currencyDisplay == 'code' || data.currencyDisplay == 'symbol')
         && isCurrency(data.defaultCurrency)
+        && (!('overviewCurrencies' in data) || (data.overviewCurrencies is list && data.overviewCurrencies.size() <= 45))
+        && (!('overviewMaxCurrencies' in data) || (data.overviewMaxCurrencies is number && data.overviewMaxCurrencies >= 0 && data.overviewMaxCurrencies <= 45))
+        && (!('overviewHiddenAccountIds' in data) || (data.overviewHiddenAccountIds is list && data.overviewHiddenAccountIds.size() <= 100))
+        && (!('overviewSummaryCurrency' in data) || isCurrency(data.overviewSummaryCurrency))
         && data.updatedAt is timestamp;
     }
 
@@ -93,7 +97,7 @@ service cloud.firestore {
 
     function isValidTransaction(data, userId) {
       return data.keys().hasAll(['ownerId', 'type', 'date', 'currency', 'accountId', 'amount', 'description', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'type', 'date', 'currency', 'accountId', 'toAccountId', 'categoryId', 'amount', 'description', 'notes', 'refType', 'refId', 'refAction', 'refName', 'noAccountImpact', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'type', 'date', 'currency', 'accountId', 'toAccountId', 'categoryId', 'amount', 'description', 'notes', 'refType', 'refId', 'refAction', 'refName', 'noAccountImpact', 'exchangeRate', 'linkedPairTxId', 'counterpartCurrency', 'counterpartAmount', 'createdAt', 'updatedAt'])
         && data.ownerId == userId
         && (data.type == 'income' || data.type == 'expense' || data.type == 'transfer')
         && isIsoDate(data.date)
@@ -109,6 +113,10 @@ service cloud.firestore {
         && (!('refAction' in data) || data.refAction in ['loan_given', 'loan_taken', 'loan_repay_received', 'loan_repay_paid', 'inv_principal', 'inv_return', 'inv_profit', 'inv_loss'])
         && isOptionalString(data, 'refName', 120)
         && (!('noAccountImpact' in data) || data.noAccountImpact is bool)
+        && (!('exchangeRate' in data) || (data.exchangeRate is number && data.exchangeRate > 0))
+        && isOptionalId(data, 'linkedPairTxId')
+        && (!('counterpartCurrency' in data) || isCurrency(data.counterpartCurrency))
+        && (!('counterpartAmount' in data) || (data.counterpartAmount is number && data.counterpartAmount > 0))
         && data.createdAt is string && data.createdAt.size() <= 40
         && data.updatedAt is string && data.updatedAt.size() <= 40;
     }
@@ -178,7 +186,7 @@ service cloud.firestore {
           && isValidSettings(incoming(), userId)
           && incoming().ownerId == existing().ownerId
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['language', 'theme', 'currencyDisplay', 'defaultCurrency', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['language', 'theme', 'currencyDisplay', 'defaultCurrency', 'overviewCurrencies', 'overviewMaxCurrencies', 'overviewHiddenAccountIds', 'overviewSummaryCurrency', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(userId);
       }
 
@@ -231,7 +239,7 @@ service cloud.firestore {
           && isValidTransaction(incoming(), userId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'date', 'currency', 'accountId', 'toAccountId', 'categoryId', 'amount', 'description', 'notes', 'refType', 'refId', 'refAction', 'refName', 'noAccountImpact', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'date', 'currency', 'accountId', 'toAccountId', 'categoryId', 'amount', 'description', 'notes', 'refType', 'refId', 'refAction', 'refName', 'noAccountImpact', 'exchangeRate', 'linkedPairTxId', 'counterpartCurrency', 'counterpartAmount', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(transactionId);
       }
 

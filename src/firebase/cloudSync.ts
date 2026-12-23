@@ -21,6 +21,7 @@ import {
   Transaction,
 } from '../types/finance';
 import { createDefaultAccounts, createDefaultCategories, SCHEMA_VERSION } from '../db/seed';
+import { isValidCurrencyCode, normalizeCurrency } from '../utils/currencies';
 import { db, handleFirestoreError, OperationType } from './config';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -106,12 +107,26 @@ export async function loadUserDatabase(
         getDocs(query(collection(db, 'users', uid, 'investments'), where('ownerId', '==', uid), limit(100))),
       ]);
 
-    const settings: AppSettings = settingsSnap.exists()
+    const rawSettings = settingsSnap.exists() ? settingsSnap.data() : null;
+    const settings: AppSettings = rawSettings
       ? {
-          language: settingsSnap.data().language === 'bn' ? 'bn' : 'en',
-          theme: settingsSnap.data().theme === 'dark' ? 'dark' : 'light',
-          currencyDisplay: settingsSnap.data().currencyDisplay === 'symbol' ? 'symbol' : 'code',
-          defaultCurrency: settingsSnap.data().defaultCurrency === 'BDT' ? 'BDT' : 'SAR',
+          language: rawSettings.language === 'bn' ? 'bn' : 'en',
+          theme: rawSettings.theme === 'dark' ? 'dark' : 'light',
+          currencyDisplay: rawSettings.currencyDisplay === 'symbol' ? 'symbol' : 'code',
+          defaultCurrency: normalizeCurrency(rawSettings.defaultCurrency, 'SAR'),
+          overviewCurrencies: Array.isArray(rawSettings.overviewCurrencies)
+            ? rawSettings.overviewCurrencies.filter(isValidCurrencyCode)
+            : undefined,
+          overviewMaxCurrencies:
+            typeof rawSettings.overviewMaxCurrencies === 'number' && rawSettings.overviewMaxCurrencies >= 0
+              ? rawSettings.overviewMaxCurrencies
+              : undefined,
+          overviewHiddenAccountIds: Array.isArray(rawSettings.overviewHiddenAccountIds)
+            ? rawSettings.overviewHiddenAccountIds.filter((id: unknown): id is string => typeof id === 'string')
+            : undefined,
+          overviewSummaryCurrency: isValidCurrencyCode(rawSettings.overviewSummaryCurrency)
+            ? rawSettings.overviewSummaryCurrency
+            : undefined,
         }
       : {
           language: 'en',
@@ -125,7 +140,7 @@ export async function loadUserDatabase(
       return {
         id: d.id,
         name: String(data.name),
-        currency: data.currency === 'BDT' ? 'BDT' : 'SAR',
+        currency: normalizeCurrency(data.currency, 'SAR'),
         type: data.type === 'wallet' || data.type === 'cash' ? data.type : 'bank',
         openingBalance: Number(data.openingBalance) || 0,
         notes: typeof data.notes === 'string' ? data.notes : undefined,
@@ -204,7 +219,7 @@ export async function loadUserDatabase(
         id: d.id,
         type: data.type === 'income' || data.type === 'transfer' ? data.type : 'expense',
         date: String(data.date),
-        currency: data.currency === 'BDT' ? 'BDT' : 'SAR',
+        currency: normalizeCurrency(data.currency, 'SAR'),
         accountId: String(data.accountId),
         toAccountId: typeof data.toAccountId === 'string' ? data.toAccountId : undefined,
         categoryId: typeof data.categoryId === 'string' ? data.categoryId : undefined,
@@ -216,6 +231,16 @@ export async function loadUserDatabase(
         refAction: typeof data.refAction === 'string' ? (data.refAction as Transaction['refAction']) : undefined,
         refName: typeof data.refName === 'string' ? data.refName : undefined,
         noAccountImpact: Boolean(data.noAccountImpact) || undefined,
+        exchangeRate:
+          typeof data.exchangeRate === 'number' && data.exchangeRate > 0 ? data.exchangeRate : undefined,
+        linkedPairTxId: typeof data.linkedPairTxId === 'string' ? data.linkedPairTxId : undefined,
+        counterpartCurrency: isValidCurrencyCode(data.counterpartCurrency)
+          ? data.counterpartCurrency
+          : undefined,
+        counterpartAmount:
+          typeof data.counterpartAmount === 'number' && data.counterpartAmount > 0
+            ? data.counterpartAmount
+            : undefined,
         createdAt: String(data.createdAt || new Date().toISOString()),
         updatedAt: String(data.updatedAt || new Date().toISOString()),
       };
@@ -227,7 +252,7 @@ export async function loadUserDatabase(
         id: d.id,
         counterparty: String(data.counterparty),
         direction: data.direction === 'taken' ? 'taken' : 'given',
-        currency: data.currency === 'BDT' ? 'BDT' : 'SAR',
+        currency: normalizeCurrency(data.currency, 'SAR'),
         amount: Number(data.amount) || 0,
         date: String(data.date),
         dueDate: typeof data.dueDate === 'string' ? data.dueDate : undefined,
@@ -246,7 +271,7 @@ export async function loadUserDatabase(
         name: String(data.name),
         organization: String(data.organization || ''),
         category: String(data.category || 'Other'),
-        currency: data.currency === 'BDT' ? 'BDT' : 'SAR',
+        currency: normalizeCurrency(data.currency, 'SAR'),
         principalAmount: Number(data.principalAmount) || 0,
         date: String(data.date),
         accountId: typeof data.accountId === 'string' ? data.accountId : undefined,
@@ -275,14 +300,26 @@ export async function loadUserDatabase(
 export async function saveSettingsToCloud(uid: string, settings: AppSettings): Promise<void> {
   const path = `users/${uid}/settings/preferences`;
   try {
-    await setDoc(doc(db, 'users', uid, 'settings', 'preferences'), {
-      ownerId: uid,
-      language: settings.language,
-      theme: settings.theme,
-      currencyDisplay: settings.currencyDisplay,
-      defaultCurrency: settings.defaultCurrency,
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(
+      doc(db, 'users', uid, 'settings', 'preferences'),
+      stripUndefined({
+        ownerId: uid,
+        language: settings.language,
+        theme: settings.theme,
+        currencyDisplay: settings.currencyDisplay,
+        defaultCurrency: normalizeCurrency(settings.defaultCurrency, 'SAR'),
+        overviewCurrencies: settings.overviewCurrencies?.filter(isValidCurrencyCode).slice(0, 45),
+        overviewMaxCurrencies:
+          typeof settings.overviewMaxCurrencies === 'number'
+            ? settings.overviewMaxCurrencies
+            : undefined,
+        overviewHiddenAccountIds: settings.overviewHiddenAccountIds?.slice(0, 100),
+        overviewSummaryCurrency: isValidCurrencyCode(settings.overviewSummaryCurrency)
+          ? settings.overviewSummaryCurrency
+          : undefined,
+        updatedAt: serverTimestamp(),
+      })
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -364,6 +401,16 @@ export async function saveTransactionToCloud(uid: string, tx: Transaction): Prom
         refAction: tx.refAction,
         refName: tx.refName?.trim().slice(0, 120),
         noAccountImpact: tx.noAccountImpact === true ? true : undefined,
+        exchangeRate:
+          typeof tx.exchangeRate === 'number' && tx.exchangeRate > 0 ? tx.exchangeRate : undefined,
+        linkedPairTxId: tx.linkedPairTxId,
+        counterpartCurrency: isValidCurrencyCode(tx.counterpartCurrency)
+          ? tx.counterpartCurrency
+          : undefined,
+        counterpartAmount:
+          typeof tx.counterpartAmount === 'number' && tx.counterpartAmount > 0
+            ? tx.counterpartAmount
+            : undefined,
         createdAt: tx.createdAt,
         updatedAt: tx.updatedAt,
       })
@@ -476,14 +523,23 @@ export async function replaceUserDatabaseInCloud(
     const writes: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [
       {
         ref: doc(db, 'users', uid, 'settings', 'preferences'),
-        data: {
+        data: stripUndefined({
           ownerId: uid,
           language: nextDb.settings.language,
           theme: nextDb.settings.theme,
           currencyDisplay: nextDb.settings.currencyDisplay,
-          defaultCurrency: nextDb.settings.defaultCurrency,
+          defaultCurrency: normalizeCurrency(nextDb.settings.defaultCurrency, 'SAR'),
+          overviewCurrencies: nextDb.settings.overviewCurrencies?.filter(isValidCurrencyCode).slice(0, 45),
+          overviewMaxCurrencies:
+            typeof nextDb.settings.overviewMaxCurrencies === 'number'
+              ? nextDb.settings.overviewMaxCurrencies
+              : undefined,
+          overviewHiddenAccountIds: nextDb.settings.overviewHiddenAccountIds?.slice(0, 100),
+          overviewSummaryCurrency: isValidCurrencyCode(nextDb.settings.overviewSummaryCurrency)
+            ? nextDb.settings.overviewSummaryCurrency
+            : undefined,
           updatedAt: serverTimestamp(),
-        },
+        }),
       },
       ...nextDb.accounts.map((acc) => ({
         ref: doc(db, 'users', uid, 'accounts', acc.id),
@@ -524,6 +580,16 @@ export async function replaceUserDatabaseInCloud(
           refAction: tx.refAction,
           refName: tx.refName?.trim().slice(0, 120),
           noAccountImpact: tx.noAccountImpact === true ? true : undefined,
+          exchangeRate:
+            typeof tx.exchangeRate === 'number' && tx.exchangeRate > 0 ? tx.exchangeRate : undefined,
+          linkedPairTxId: tx.linkedPairTxId,
+          counterpartCurrency: isValidCurrencyCode(tx.counterpartCurrency)
+            ? tx.counterpartCurrency
+            : undefined,
+          counterpartAmount:
+            typeof tx.counterpartAmount === 'number' && tx.counterpartAmount > 0
+              ? tx.counterpartAmount
+              : undefined,
           createdAt: tx.createdAt,
           updatedAt: tx.updatedAt,
         }),
