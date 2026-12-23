@@ -17,6 +17,7 @@ import {
   Lock,
   Mail,
   Moon,
+  Smartphone,
   Sun,
   User,
 } from 'lucide-react';
@@ -31,6 +32,7 @@ interface AuthScreenProps {
   onToggleLanguage: () => void;
   onToggleTheme: () => void;
   onAuthenticated: () => void;
+  onUseOffline: () => void;
 }
 
 function getAuthErrorMessage(err: unknown, language: Language): { text: string; needsProviderEnable?: boolean } {
@@ -104,6 +106,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onToggleLanguage,
   onToggleTheme,
   onAuthenticated,
+  onUseOffline,
 }) => {
   const [mode, setMode] = useState<AuthMode>('login');
   const [username, setUsername] = useState('');
@@ -497,6 +500,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </svg>
                 <span>{isBn ? 'Google দিয়ে লগইন করুন' : 'Continue with Google'}</span>
               </button>
+
+              <div className="mt-3 space-y-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onUseOffline}
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 text-sm font-semibold text-emerald-800 transition-colors hover:bg-emerald-100/80 disabled:opacity-60 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
+                >
+                  <Smartphone className="h-4 w-4 shrink-0" />
+                  <span>
+                    {isBn
+                      ? 'অফলাইনে ব্যবহার করুন (ফোনেই সেভ)'
+                      : 'Use Offline (Save on Phone)'}
+                  </span>
+                </button>
+                <p className="text-center text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                  {isBn
+                    ? 'লগইন বা ইন্টারনেট লাগবে না। ডাটা আপনার ফোনেই থাকবে; সেটিংস থেকে যেকোনো সময় Google Drive-এ ব্যাকাপ ও রিস্টোর করা যাবে।'
+                    : 'No login or internet needed. Data stays on your phone, with free Google Drive backup & restore in Settings.'}
+                </p>
+              </div>
             </>
           )}
         </div>

@@ -1,7 +1,74 @@
-import { FinanceDatabase } from '../types/finance';
+import { Capacitor } from '@capacitor/core';
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
+import { FinanceDatabase, Language, ThemeMode } from '../types/finance';
 import { createDefaultAccounts, createDefaultCategories, createEmptyDatabase, createSeedDatabase, SCHEMA_VERSION } from './seed';
 
+export type StorageMode = 'cloud' | 'offline';
+
+export interface BackupExportResult {
+  filename: string;
+  location: string;
+  nativeUri?: string;
+  blob?: Blob;
+  isNative: boolean;
+  shared?: boolean;
+}
+
 const STORAGE_KEY = 'ruhul_finance_db_v1';
+const MODE_KEY = 'ruhul_finance_mode_v1';
+const OFFLINE_DB_KEY = 'ruhul_finance_offline_db_v1';
+const LAST_BACKUP_KEY = 'ruhul_finance_last_backup_v1';
+
+export function getStorageMode(): StorageMode {
+  try {
+    return window.localStorage.getItem(MODE_KEY) === 'offline' ? 'offline' : 'cloud';
+  } catch {
+    return 'cloud';
+  }
+}
+
+export function setStorageMode(mode: StorageMode): void {
+  try {
+    window.localStorage.setItem(MODE_KEY, mode);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getLastBackupAt(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_BACKUP_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setLastBackupAt(iso: string): void {
+  try {
+    window.localStorage.setItem(LAST_BACKUP_KEY, iso);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function hydrateDatabase(parsed: Partial<FinanceDatabase>): FinanceDatabase {
+  return {
+    schemaVersion: parsed.schemaVersion ?? SCHEMA_VERSION,
+    lastUpdatedAt: parsed.lastUpdatedAt ?? new Date().toISOString(),
+    accounts: parsed.accounts ?? createDefaultAccounts(),
+    categories: parsed.categories ?? createDefaultCategories(),
+    transactions: parsed.transactions ?? [],
+    loans: parsed.loans ?? [],
+    investments: parsed.investments ?? [],
+    settings: {
+      language: parsed.settings?.language === 'bn' ? 'bn' : 'en',
+      theme: parsed.settings?.theme === 'dark' ? 'dark' : 'light',
+      currencyDisplay: parsed.settings?.currencyDisplay === 'symbol' ? 'symbol' : 'code',
+      defaultCurrency: parsed.settings?.defaultCurrency === 'BDT' ? 'BDT' : 'SAR',
+    },
+  };
+}
 
 /**
  * Local storage repository structured after Android Room DAO patterns.
@@ -22,21 +89,7 @@ export function loadDatabase(): FinanceDatabase {
       saveDatabase(seed);
       return seed;
     }
-    return {
-      schemaVersion: parsed.schemaVersion ?? SCHEMA_VERSION,
-      lastUpdatedAt: parsed.lastUpdatedAt ?? new Date().toISOString(),
-      accounts: parsed.accounts ?? createDefaultAccounts(),
-      categories: parsed.categories ?? createDefaultCategories(),
-      transactions: parsed.transactions ?? [],
-      loans: parsed.loans ?? [],
-      investments: parsed.investments ?? [],
-      settings: {
-        language: parsed.settings?.language === 'bn' ? 'bn' : 'en',
-        theme: parsed.settings?.theme === 'dark' ? 'dark' : 'light',
-        currencyDisplay: parsed.settings?.currencyDisplay === 'symbol' ? 'symbol' : 'code',
-        defaultCurrency: parsed.settings?.defaultCurrency === 'BDT' ? 'BDT' : 'SAR',
-      },
-    };
+    return hydrateDatabase(parsed);
   } catch {
     return createSeedDatabase();
   }
@@ -54,6 +107,140 @@ export function saveDatabase(db: FinanceDatabase): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Dedicated Offline / Local Mode storage so offline records never collide
+ * with the cloud cache mirror. Initializes clean (zero balances, no sample data).
+ */
+export function loadOfflineDatabase(
+  defaultTheme: ThemeMode = 'light',
+  defaultLanguage: Language = 'en'
+): FinanceDatabase {
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_DB_KEY);
+    if (!raw) {
+      const empty = createEmptyDatabase(defaultTheme);
+      empty.settings.language = defaultLanguage;
+      saveOfflineDatabase(empty);
+      return empty;
+    }
+    const parsed = JSON.parse(raw) as Partial<FinanceDatabase>;
+    if (!isValidDatabaseShape(parsed)) {
+      const empty = createEmptyDatabase(defaultTheme);
+      empty.settings.language = defaultLanguage;
+      saveOfflineDatabase(empty);
+      return empty;
+    }
+    return hydrateDatabase(parsed);
+  } catch {
+    const empty = createEmptyDatabase(defaultTheme);
+    empty.settings.language = defaultLanguage;
+    return empty;
+  }
+}
+
+export function saveOfflineDatabase(db: FinanceDatabase): boolean {
+  try {
+    const payload: FinanceDatabase = {
+      ...db,
+      schemaVersion: SCHEMA_VERSION,
+      lastUpdatedAt: new Date().toISOString(),
+    };
+    window.localStorage.setItem(OFFLINE_DB_KEY, JSON.stringify(payload));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function exportBackupFile(
+  jsonText: string,
+  filename: string
+): Promise<BackupExportResult> {
+  if (Capacitor.isNativePlatform()) {
+    const relativePath = `RuhulFinance/${filename}`;
+    const writeRes = await Filesystem.writeFile({
+      path: relativePath,
+      data: jsonText,
+      directory: Directory.Documents,
+      encoding: Encoding.UTF8,
+      recursive: true,
+    });
+
+    let shared = false;
+    try {
+      await Share.share({
+        title: 'Ruhul Finance Backup',
+        text: 'Save this Ruhul Finance backup file to Google Drive or another safe place.',
+        url: writeRes.uri,
+        dialogTitle: 'Save Backup to Google Drive / Files',
+      });
+      shared = true;
+    } catch {
+      // User dismissed share sheet; file is still safely saved in Documents/RuhulFinance/
+    }
+
+    return {
+      filename,
+      location: `Documents/${relativePath}`,
+      nativeUri: writeRes.uri,
+      isNative: true,
+      shared,
+    };
+  }
+
+  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  return {
+    filename,
+    location: `Downloads/${filename}`,
+    blob,
+    isNative: false,
+    shared: false,
+  };
+}
+
+export async function shareBackupFile(result: BackupExportResult): Promise<boolean> {
+  if (result.isNative && result.nativeUri) {
+    try {
+      await Share.share({
+        title: 'Ruhul Finance Backup',
+        text: 'Save this Ruhul Finance backup file to Google Drive or another safe place.',
+        url: result.nativeUri,
+        dialogTitle: 'Save Backup to Google Drive / Files',
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  if (result.blob && typeof navigator !== 'undefined' && typeof File !== 'undefined') {
+    const file = new File([result.blob], result.filename, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({
+          title: 'Ruhul Finance Backup',
+          text: 'Save this backup to Google Drive.',
+          files: [file],
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  return false;
 }
 
 export function isValidDatabaseShape(value: unknown): value is Partial<FinanceDatabase> {

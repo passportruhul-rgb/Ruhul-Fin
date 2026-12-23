@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  Cloud,
   Download,
   KeyRound,
   LogOut,
@@ -7,10 +8,13 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Share2,
+  Smartphone,
   Sun,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { StorageMode } from '../db/repository';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
   Account,
@@ -41,10 +45,17 @@ interface SettingsViewProps {
     editingId?: string
   ) => void;
   onDeleteCategory: (cat: Category) => void;
-  onExportJson: () => void;
+  onExportJson: () => void | Promise<void>;
+  onShareLastBackup?: () => void | Promise<void>;
+  canShareLastBackup?: boolean;
   onImportJson: (jsonText: string) => void;
   onRequestResetSample: () => void;
   onRequestClearAll: () => void;
+  storageMode: StorageMode;
+  lastBackupAt: string | null;
+  lastBackupLocation?: string | null;
+  onSwitchToCloud: () => void;
+  onSwitchToOffline: () => void;
   userDisplayName: string;
   userEmail: string;
   onSendPasswordReset: () => void;
@@ -64,9 +75,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSaveCategory,
   onDeleteCategory,
   onExportJson,
+  onShareLastBackup,
+  canShareLastBackup = false,
   onImportJson,
   onRequestResetSample,
   onRequestClearAll,
+  storageMode,
+  lastBackupAt,
+  lastBackupLocation,
+  onSwitchToCloud,
+  onSwitchToOffline,
   userDisplayName,
   userEmail,
   onSendPasswordReset,
@@ -165,41 +183,92 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Account & Security */}
       <section className="flex flex-col gap-4 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18] sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-            {settings.language === 'bn' ? 'সাইন-ইন করা একাউন্ট' : 'Signed-in Account'}
-          </p>
-          <p className="mt-0.5 truncate text-lg font-semibold text-neutral-900 dark:text-neutral-50">
-            {userDisplayName}
-          </p>
-          <p className="truncate text-xs text-neutral-500 dark:text-neutral-400">
-            {userEmail}
-          </p>
+          {storageMode === 'offline' ? (
+            <>
+              <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>
+                  {settings.language === 'bn'
+                    ? 'অফলাইন মোড (ফোনে সেভ করা)'
+                    : 'Offline Mode · Stored on Phone'}
+                </span>
+              </p>
+              <p className="mt-0.5 text-lg font-semibold text-neutral-900 dark:text-neutral-50">
+                {settings.language === 'bn' ? 'লোকাল হিসাব' : 'Local Workspace'}
+              </p>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                {settings.language === 'bn'
+                  ? 'সব হিসাব আপনার ফোনেই আছে। অ্যাপ আনইনস্টল করার আগে নিচে থেকে Google Drive ব্যাকাপ নিন।'
+                  : 'All data stays on this phone. Save a Google Drive backup below before uninstalling.'}
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                <Cloud className="h-3.5 w-3.5" />
+                <span>
+                  {settings.language === 'bn' ? 'সাইন-ইন করা একাউন্ট (ক্লাউড সিঙ্ক)' : 'Signed-in Account · Cloud Sync'}
+                </span>
+              </p>
+              <p className="mt-0.5 truncate text-lg font-semibold text-neutral-900 dark:text-neutral-50">
+                {userDisplayName}
+              </p>
+              <p className="truncate text-xs text-neutral-500 dark:text-neutral-400">
+                {userEmail}
+              </p>
+            </>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <PWAInstallButton
             label={settings.language === 'bn' ? 'অ্যাপ ইনস্টল' : 'Install App'}
           />
-          <button
-            type="button"
-            onClick={onSendPasswordReset}
-            className="flex min-h-[42px] items-center gap-2 rounded-xl border border-neutral-200 bg-white px-3.5 text-xs font-semibold text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
-          >
-            <KeyRound className="h-3.5 w-3.5" />
-            <span className="whitespace-nowrap">
-              {settings.language === 'bn' ? 'পাসওয়ার্ড রিসেট' : 'Reset Password'}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="flex min-h-[42px] items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span className="whitespace-nowrap">
-              {settings.language === 'bn' ? 'লগআউট' : 'Sign Out'}
-            </span>
-          </button>
+          {storageMode === 'offline' ? (
+            <button
+              type="button"
+              onClick={onSwitchToCloud}
+              className="flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
+            >
+              <Cloud className="h-3.5 w-3.5" />
+              <span className="whitespace-nowrap">
+                {settings.language === 'bn' ? 'ক্লাউড লগইন করুন' : 'Sign In to Cloud'}
+              </span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onSwitchToOffline}
+                className="flex min-h-[42px] items-center gap-2 rounded-xl border border-neutral-200 bg-white px-3.5 text-xs font-semibold text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span className="whitespace-nowrap">
+                  {settings.language === 'bn' ? 'অফলাইন মোড' : 'Offline Mode'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onSendPasswordReset}
+                className="flex min-h-[42px] items-center gap-2 rounded-xl border border-neutral-200 bg-white px-3.5 text-xs font-semibold text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span className="whitespace-nowrap">
+                  {settings.language === 'bn' ? 'পাসওয়ার্ড রিসেট' : 'Reset Password'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="flex min-h-[42px] items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="whitespace-nowrap">
+                  {settings.language === 'bn' ? 'লগআউট' : 'Sign Out'}
+                </span>
+              </button>
+            </>
+          )}
         </div>
       </section>
 
@@ -578,35 +647,79 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
           <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
-            {t.settings.backupTitle}
+            {settings.language === 'bn'
+              ? 'Google Drive / ফোন ব্যাকাপ ও রিস্টোর'
+              : 'Google Drive / Phone Backup & Restore'}
           </h2>
           <p className="mt-1.5 text-sm leading-relaxed text-neutral-500 dark:text-neutral-400">
-            {t.settings.backupDesc}
+            {settings.language === 'bn'
+              ? 'ব্যাকাপ বাটনে চাপলে ফোনে ফাইল সেভ হবে এবং শেয়ার মেনু থেকে সরাসরি Google Drive-এ রাখতে পারবেন। পরে নতুন ফোনে বা অ্যাপ আবার ইনস্টল করে সেই ফাইলটি বেছে নিলেই আগের সব হিসাব ফিরে আসবে।'
+              : 'Tap Backup to save a JSON file on your phone and share it straight to Google Drive. Restore that file anytime on any device or after reinstalling to continue your exact records.'}
           </p>
-          <p className="mt-1.5 text-xs text-neutral-400 dark:text-neutral-500">
-            {t.settings.syncReadyNote}
-          </p>
-          <div className="mt-4 flex flex-wrap gap-3">
+          <div className="mt-3 rounded-xl bg-neutral-50 px-3.5 py-2.5 text-xs text-neutral-600 dark:bg-[#0D1612] dark:text-neutral-300">
+            <span className="font-semibold">
+              {settings.language === 'bn' ? 'সর্বশেষ ব্যাকাপ: ' : 'Last Backup: '}
+            </span>
+            {lastBackupAt ? (
+              <span>
+                {new Date(lastBackupAt).toLocaleString(
+                  settings.language === 'bn' ? 'bn-BD' : 'en-US',
+                  { dateStyle: 'medium', timeStyle: 'short' }
+                )}
+              </span>
+            ) : (
+              <span className="text-neutral-500 dark:text-neutral-400">
+                {settings.language === 'bn' ? 'এখনো ব্যাকাপ নেওয়া হয়নি' : 'Not backed up yet'}
+              </span>
+            )}
+            {lastBackupLocation && (
+              <p className="mt-1 truncate text-[11px] text-emerald-700 dark:text-emerald-400">
+                {settings.language === 'bn' ? 'সেভ লোকেশন: ' : 'Saved to: '}
+                {lastBackupLocation}
+              </p>
+            )}
+          </div>
+          <div className="mt-4 flex flex-wrap gap-2.5">
             <button
               type="button"
-              onClick={onExportJson}
+              onClick={() => void onExportJson()}
               className="flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
             >
-              <Download className="h-4 w-4" />
-              <span>{t.actions.exportJson}</span>
+              <Download className="h-4 w-4 shrink-0" />
+              <span className="whitespace-nowrap">
+                {settings.language === 'bn'
+                  ? 'ফোন / Google Drive-এ ব্যাকাপ'
+                  : 'Backup to Phone / Drive'}
+              </span>
             </button>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
               className="flex min-h-[44px] items-center gap-2 rounded-xl border border-neutral-200 bg-white px-4 text-xs font-semibold text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
             >
-              <Upload className="h-4 w-4" />
-              <span>{t.actions.importJson}</span>
+              <Upload className="h-4 w-4 shrink-0" />
+              <span className="whitespace-nowrap">
+                {settings.language === 'bn'
+                  ? 'ব্যাকাপ ফাইল থেকে রিস্টোর'
+                  : 'Restore from Backup File'}
+              </span>
             </button>
+            {canShareLastBackup && onShareLastBackup && (
+              <button
+                type="button"
+                onClick={() => void onShareLastBackup()}
+                className="flex min-h-[44px] items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+              >
+                <Share2 className="h-4 w-4 shrink-0" />
+                <span className="whitespace-nowrap">
+                  {settings.language === 'bn' ? 'Google Drive-এ শেয়ার' : 'Share to Drive'}
+                </span>
+              </button>
+            )}
             <input
               ref={fileInputRef}
               type="file"
-              accept="application/json,.json"
+              accept=".json,application/json,text/plain,*/*"
               onChange={handleFileChange}
               className="hidden"
             />

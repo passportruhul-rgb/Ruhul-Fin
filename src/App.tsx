@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, sendPasswordResetEmail, signOut, User } from 'firebase/auth';
 import {
   BarChart3,
+  Cloud,
   HandCoins,
   Home,
   LogOut,
@@ -9,6 +10,7 @@ import {
   PlusCircle,
   ReceiptText,
   Settings,
+  Smartphone,
   Sun,
   TrendingUp,
 } from 'lucide-react';
@@ -27,10 +29,20 @@ import {
   UnifiedEntryMode,
 } from './types/finance';
 import {
+  BackupExportResult,
+  exportBackupFile,
   exportDatabaseToJson,
   generateId,
+  getLastBackupAt,
+  getStorageMode,
+  loadOfflineDatabase,
   parseAndValidateBackup,
   saveDatabase,
+  saveOfflineDatabase,
+  setLastBackupAt,
+  setStorageMode,
+  shareBackupFile,
+  StorageMode,
 } from './db/repository';
 import { createDefaultCategories, createEmptyDatabase, createSeedDatabase } from './db/seed';
 import { auth } from './firebase/config';
@@ -53,7 +65,6 @@ import {
 import {
   computeAllAccountBalances,
   computeCurrencySummary,
-  downloadTextFile,
   formatMoney,
   getTodayIso,
 } from './utils/finance';
@@ -79,12 +90,18 @@ interface PendingConfirm {
 }
 
 export default function App() {
+  const [storageMode, setStorageModeState] = useState<StorageMode>(() => getStorageMode());
+  const storageModeRef = useRef<StorageMode>(storageMode);
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [userDisplayName, setUserDisplayName] = useState('');
   const [cloudLoading, setCloudLoading] = useState(false);
+  const [lastBackupAt, setLastBackupAtState] = useState<string | null>(() => getLastBackupAt());
+  const [lastBackupExport, setLastBackupExport] = useState<BackupExportResult | null>(null);
 
-  const [db, setDb] = useState<FinanceDatabase>(() => createEmptyDatabase('light'));
+  const [db, setDb] = useState<FinanceDatabase>(() =>
+    getStorageMode() === 'offline' ? loadOfflineDatabase('light', 'en') : createEmptyDatabase('light')
+  );
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [formInitialMode, setFormInitialMode] = useState<UnifiedEntryMode>('expense');
   const [formInitialRefId, setFormInitialRefId] = useState<string | undefined>(undefined);
@@ -92,7 +109,45 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
 
+  const syncUser = storageMode === 'cloud' ? user : null;
+  const canOperate = storageMode === 'offline' || Boolean(user);
   const t = translations[db.settings.language];
+
+  useEffect(() => {
+    storageModeRef.current = storageMode;
+  }, [storageMode]);
+
+  const loadCloudWorkspace = async (nextUser: User) => {
+    setCloudLoading(true);
+    try {
+      const profile = await ensureUserProfile(
+        nextUser.uid,
+        nextUser.displayName || nextUser.email?.split('@')[0] || 'User',
+        nextUser.email || ''
+      );
+      setUserDisplayName(profile.username);
+      const remoteDb = await loadUserDatabase(nextUser.uid, db.settings.theme);
+      // Ensure new default loan/investment categories exist for older user accounts
+      const existingCatNames = new Set(remoteDb.categories.map((c) => c.name.trim().toLowerCase()));
+      const missingDefaults = createDefaultCategories().filter(
+        (dc) => !existingCatNames.has(dc.name.trim().toLowerCase())
+      );
+      if (missingDefaults.length > 0) {
+        remoteDb.categories = [...remoteDb.categories, ...missingDefaults];
+        for (const cat of missingDefaults) {
+          void saveCategoryToCloud(nextUser.uid, cat);
+        }
+      }
+      if (storageModeRef.current === 'cloud') {
+        setDb(remoteDb);
+      }
+    } catch (err) {
+      console.error('Failed to load user workspace:', err);
+      notify('Could not sync cloud data. Please check connection and try again.', 'error');
+    } finally {
+      setCloudLoading(false);
+    }
+  };
 
   // Subscribe to Firebase Auth state
   useEffect(() => {
@@ -106,44 +161,26 @@ export default function App() {
         return;
       }
 
-      setCloudLoading(true);
-      try {
-        const profile = await ensureUserProfile(
-          nextUser.uid,
-          nextUser.displayName || nextUser.email?.split('@')[0] || 'User',
-          nextUser.email || ''
-        );
-        setUserDisplayName(profile.username);
-        const remoteDb = await loadUserDatabase(nextUser.uid, db.settings.theme);
-        // Ensure new default loan/investment categories exist for older user accounts
-        const existingCatNames = new Set(remoteDb.categories.map((c) => c.name.trim().toLowerCase()));
-        const missingDefaults = createDefaultCategories().filter(
-          (dc) => !existingCatNames.has(dc.name.trim().toLowerCase())
-        );
-        if (missingDefaults.length > 0) {
-          remoteDb.categories = [...remoteDb.categories, ...missingDefaults];
-          for (const cat of missingDefaults) {
-            void saveCategoryToCloud(nextUser.uid, cat);
-          }
-        }
-        setDb(remoteDb);
-      } catch (err) {
-        console.error('Failed to load user workspace:', err);
-        notify('Could not sync cloud data. Please check connection and try again.', 'error');
-      } finally {
+      // Never overwrite Offline / Local Mode records with cloud data
+      if (storageModeRef.current === 'offline') {
         setCloudLoading(false);
+        return;
       }
+
+      await loadCloudWorkspace(nextUser);
     });
     return unsubscribe;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Mirror state locally for offline resilience and instant reopen
+  // Persist Offline DB locally, or mirror Cloud state for fast reopen
   useEffect(() => {
-    if (user) {
+    if (storageMode === 'offline') {
+      saveOfflineDatabase(db);
+    } else if (user) {
       saveDatabase(db);
     }
-  }, [db, user]);
+  }, [db, user, storageMode]);
 
   // Sync Tailwind v4 dark class on <html>
   useEffect(() => {
@@ -258,12 +295,39 @@ export default function App() {
     });
   };
 
+  // Mode switching (Offline / Cloud)
+  const handleEnterOfflineMode = () => {
+    storageModeRef.current = 'offline';
+    setStorageMode('offline');
+    setStorageModeState('offline');
+    const localDb = loadOfflineDatabase(db.settings.theme, db.settings.language);
+    setDb(localDb);
+    setEditingTx(null);
+    setActiveTab('home');
+    notify(
+      localDb.settings.language === 'bn'
+        ? 'অফলাইন মোড চালু হয়েছে। সব ডাটা আপনার ফোনেই সেভ থাকবে।'
+        : 'Offline Mode active. All data is saved safely on your phone.',
+      'success'
+    );
+  };
+
+  const handleSwitchToCloud = () => {
+    storageModeRef.current = 'cloud';
+    setStorageMode('cloud');
+    setStorageModeState('cloud');
+    setEditingTx(null);
+    if (user) {
+      void loadCloudWorkspace(user);
+    }
+  };
+
   // Transactions CRUD
   const handleSaveTransaction = (
     payload: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>,
     editingId?: string
   ) => {
-    if (!user) return;
+    if (!canOperate) return;
     const now = new Date().toISOString();
     if (editingId) {
       const existing = db.transactions.find((tItem) => tItem.id === editingId);
@@ -274,7 +338,7 @@ export default function App() {
         transactions: prev.transactions.map((tx) => (tx.id === editingId ? updated : tx)),
       }));
       setEditingTx(null);
-      void saveTransactionToCloud(user.uid, updated);
+      if (syncUser) void saveTransactionToCloud(syncUser.uid, updated);
       notify(t.messages.txUpdated, 'success');
     } else {
       const next: Transaction = {
@@ -287,14 +351,14 @@ export default function App() {
         ...prev,
         transactions: [next, ...prev.transactions],
       }));
-      void saveTransactionToCloud(user.uid, next);
+      if (syncUser) void saveTransactionToCloud(syncUser.uid, next);
       notify(t.messages.txSaved, 'success');
     }
   };
 
   // Unified Single-Entry Auto-Sync Handler (Loans & Investments)
   const handleSaveUnifiedEntry = (payload: UnifiedEntrySubmitPayload) => {
-    if (!user) return;
+    if (!canOperate) return;
     const now = new Date().toISOString();
     const txId = generateId('tx');
 
@@ -358,8 +422,10 @@ export default function App() {
           ? [targetLoan, ...prev.loans]
           : prev.loans.map((l) => (l.id === targetLoan.id ? targetLoan : l)),
       }));
-      void saveLoanToCloud(user.uid, targetLoan);
-      void saveTransactionToCloud(user.uid, tx);
+      if (syncUser) {
+        void saveLoanToCloud(syncUser.uid, targetLoan);
+        void saveTransactionToCloud(syncUser.uid, tx);
+      }
       notify(
         db.settings.language === 'bn'
           ? `একাউন্ট ও ঋণ পেজে "${targetLoan.counterparty}" অটো আপডেট হয়েছে।`
@@ -414,8 +480,10 @@ export default function App() {
         transactions: [tx, ...prev.transactions],
         loans: prev.loans.map((l) => (l.id === loan.id ? updatedLoan : l)),
       }));
-      void saveLoanToCloud(user.uid, updatedLoan);
-      void saveTransactionToCloud(user.uid, tx);
+      if (syncUser) {
+        void saveLoanToCloud(syncUser.uid, updatedLoan);
+        void saveTransactionToCloud(syncUser.uid, tx);
+      }
       notify(
         db.settings.language === 'bn'
           ? `ঋণ পরিশোধ ও একাউন্ট ব্যালেন্স অটো আপডেট হয়েছে।`
@@ -483,8 +551,10 @@ export default function App() {
           ? [targetInv, ...prev.investments]
           : prev.investments.map((i) => (i.id === targetInv.id ? targetInv : i)),
       }));
-      void saveInvestmentToCloud(user.uid, targetInv);
-      void saveTransactionToCloud(user.uid, tx);
+      if (syncUser) {
+        void saveInvestmentToCloud(syncUser.uid, targetInv);
+        void saveTransactionToCloud(syncUser.uid, tx);
+      }
       notify(
         db.settings.language === 'bn'
           ? `বিনিয়োগ ও একাউন্ট ব্যালেন্স "${targetInv.name}"-এ অটো যুক্ত হয়েছে।`
@@ -551,8 +621,10 @@ export default function App() {
         transactions: [tx, ...prev.transactions],
         investments: prev.investments.map((i) => (i.id === inv.id ? updatedInv : i)),
       }));
-      void saveInvestmentToCloud(user.uid, updatedInv);
-      void saveTransactionToCloud(user.uid, tx);
+      if (syncUser) {
+        void saveInvestmentToCloud(syncUser.uid, updatedInv);
+        void saveTransactionToCloud(syncUser.uid, tx);
+      }
       notify(
         db.settings.language === 'bn'
           ? `"${inv.name}"-এর ${payload.mode === 'inv_profit' ? 'লাভ' : payload.mode === 'inv_loss' ? 'লস' : 'মূলধন ফেরত'} অটো আপডেট হয়েছে।`
@@ -563,7 +635,7 @@ export default function App() {
   };
 
   const handleDeleteTransaction = (tx: Transaction) => {
-    if (!user) return;
+    if (!canOperate) return;
     setPendingConfirm({
       title: t.actions.delete,
       description: `Delete "${tx.description}" (${formatMoney(tx.amount, tx.currency, db.settings.currencyDisplay)})? Account balances and linked Loan/Investment totals will recalculate automatically.`,
@@ -638,11 +710,13 @@ export default function App() {
           investments: updatedInvestments,
         }));
         if (editingTx?.id === tx.id) setEditingTx(null);
-        void deleteTransactionFromCloud(user.uid, tx.id);
-        if (cloudLoanToDelete) void deleteLoanFromCloud(user.uid, cloudLoanToDelete);
-        else if (cloudLoanToSave) void saveLoanToCloud(user.uid, cloudLoanToSave);
-        if (cloudInvToDelete) void deleteInvestmentFromCloud(user.uid, cloudInvToDelete);
-        else if (cloudInvToSave) void saveInvestmentToCloud(user.uid, cloudInvToSave);
+        if (syncUser) {
+          void deleteTransactionFromCloud(syncUser.uid, tx.id);
+          if (cloudLoanToDelete) void deleteLoanFromCloud(syncUser.uid, cloudLoanToDelete);
+          else if (cloudLoanToSave) void saveLoanToCloud(syncUser.uid, cloudLoanToSave);
+          if (cloudInvToDelete) void deleteInvestmentFromCloud(syncUser.uid, cloudInvToDelete);
+          else if (cloudInvToSave) void saveInvestmentToCloud(syncUser.uid, cloudInvToSave);
+        }
         setPendingConfirm(null);
         notify(t.messages.txDeleted, 'info');
       },
@@ -656,8 +730,8 @@ export default function App() {
       ...prev,
       settings: nextSettings,
     }));
-    if (user) {
-      void saveSettingsToCloud(user.uid, nextSettings);
+    if (syncUser) {
+      void saveSettingsToCloud(syncUser.uid, nextSettings);
     }
   };
 
@@ -666,7 +740,7 @@ export default function App() {
     payload: Omit<Account, 'id' | 'createdAt'>,
     editingId?: string
   ) => {
-    if (!user) return;
+    if (!canOperate) return;
     if (editingId) {
       const existing = db.accounts.find((a) => a.id === editingId);
       if (!existing) return;
@@ -675,7 +749,7 @@ export default function App() {
         ...prev,
         accounts: prev.accounts.map((acc) => (acc.id === editingId ? updated : acc)),
       }));
-      void saveAccountToCloud(user.uid, updated);
+      if (syncUser) void saveAccountToCloud(syncUser.uid, updated);
     } else {
       const created: Account = {
         ...payload,
@@ -686,13 +760,13 @@ export default function App() {
         ...prev,
         accounts: [...prev.accounts, created],
       }));
-      void saveAccountToCloud(user.uid, created);
+      if (syncUser) void saveAccountToCloud(syncUser.uid, created);
     }
     notify(t.messages.accountSaved, 'success');
   };
 
   const handleDeleteAccount = (acc: Account) => {
-    if (!user) return;
+    if (!canOperate) return;
     if ((transactionCountByAccount[acc.id] ?? 0) > 0) {
       notify(t.messages.accountHasTx, 'error');
       return;
@@ -707,7 +781,7 @@ export default function App() {
           ...prev,
           accounts: prev.accounts.filter((item) => item.id !== acc.id),
         }));
-        void deleteAccountFromCloud(user.uid, acc.id);
+        if (syncUser) void deleteAccountFromCloud(syncUser.uid, acc.id);
         setPendingConfirm(null);
         notify(t.messages.accountDeleted, 'info');
       },
@@ -720,7 +794,7 @@ export default function App() {
     type: 'income' | 'expense',
     editingId?: string
   ) => {
-    if (!user) return;
+    if (!canOperate) return;
     if (editingId) {
       const existing = db.categories.find((c) => c.id === editingId);
       if (!existing) return;
@@ -729,7 +803,7 @@ export default function App() {
         ...prev,
         categories: prev.categories.map((cat) => (cat.id === editingId ? updated : cat)),
       }));
-      void saveCategoryToCloud(user.uid, updated);
+      if (syncUser) void saveCategoryToCloud(syncUser.uid, updated);
     } else {
       const created: Category = {
         id: generateId(type === 'income' ? 'cat-inc' : 'cat-exp'),
@@ -740,13 +814,13 @@ export default function App() {
         ...prev,
         categories: [...prev.categories, created],
       }));
-      void saveCategoryToCloud(user.uid, created);
+      if (syncUser) void saveCategoryToCloud(syncUser.uid, created);
     }
     notify(t.messages.categorySaved, 'success');
   };
 
   const handleDeleteCategory = (cat: Category) => {
-    if (!user) return;
+    if (!canOperate) return;
     setPendingConfirm({
       title: t.actions.delete,
       description: `Delete category "${cat.name}"? Existing transactions keep their amounts.`,
@@ -757,7 +831,7 @@ export default function App() {
           ...prev,
           categories: prev.categories.filter((item) => item.id !== cat.id),
         }));
-        void deleteCategoryFromCloud(user.uid, cat.id);
+        if (syncUser) void deleteCategoryFromCloud(syncUser.uid, cat.id);
         setPendingConfirm(null);
         notify(t.messages.categoryDeleted, 'info');
       },
@@ -766,7 +840,7 @@ export default function App() {
 
   // Loans & Investments CRUD (created/updated via unified single-entry form)
   const handleDeleteLoan = (loan: Loan) => {
-    if (!user) return;
+    if (!canOperate) return;
     setPendingConfirm({
       title: t.actions.delete,
       description: `Delete loan record for "${loan.counterparty}" (${formatMoney(loan.amount, loan.currency, db.settings.currencyDisplay)})?`,
@@ -777,7 +851,7 @@ export default function App() {
           ...prev,
           loans: prev.loans.filter((item) => item.id !== loan.id),
         }));
-        void deleteLoanFromCloud(user.uid, loan.id);
+        if (syncUser) void deleteLoanFromCloud(syncUser.uid, loan.id);
         setPendingConfirm(null);
         notify(t.messages.loanDeleted, 'info');
       },
@@ -785,7 +859,7 @@ export default function App() {
   };
 
   const handleDeleteRepayment = (loanId: string, repaymentId: string) => {
-    if (!user) return;
+    if (!canOperate) return;
     const loan = db.loans.find((l) => l.id === loanId);
     if (!loan) return;
     const removedRep = loan.repayments.find((r) => r.id === repaymentId);
@@ -801,15 +875,17 @@ export default function App() {
         ? prev.transactions.filter((tx) => tx.id !== removedRep.linkedTransactionId)
         : prev.transactions,
     }));
-    void saveLoanToCloud(user.uid, updatedLoan);
-    if (removedRep?.linkedTransactionId) {
-      void deleteTransactionFromCloud(user.uid, removedRep.linkedTransactionId);
+    if (syncUser) {
+      void saveLoanToCloud(syncUser.uid, updatedLoan);
+      if (removedRep?.linkedTransactionId) {
+        void deleteTransactionFromCloud(syncUser.uid, removedRep.linkedTransactionId);
+      }
     }
     notify(t.messages.txDeleted, 'info');
   };
 
   const handleDeleteInvestment = (inv: Investment) => {
-    if (!user) return;
+    if (!canOperate) return;
     setPendingConfirm({
       title: t.actions.delete,
       description: `Delete investment "${inv.name}"?`,
@@ -820,7 +896,7 @@ export default function App() {
           ...prev,
           investments: prev.investments.filter((item) => item.id !== inv.id),
         }));
-        void deleteInvestmentFromCloud(user.uid, inv.id);
+        if (syncUser) void deleteInvestmentFromCloud(syncUser.uid, inv.id);
         setPendingConfirm(null);
         notify(t.messages.investmentDeleted, 'info');
       },
@@ -828,7 +904,7 @@ export default function App() {
   };
 
   const handleDeleteInvestmentEntry = (invId: string, entryId: string) => {
-    if (!user) return;
+    if (!canOperate) return;
     const inv = db.investments.find((i) => i.id === invId);
     if (!inv) return;
     const removedEntry = inv.entries.find((e) => e.id === entryId);
@@ -844,48 +920,96 @@ export default function App() {
         ? prev.transactions.filter((tx) => tx.id !== removedEntry.linkedTransactionId)
         : prev.transactions,
     }));
-    void saveInvestmentToCloud(user.uid, updatedInv);
-    if (removedEntry?.linkedTransactionId) {
-      void deleteTransactionFromCloud(user.uid, removedEntry.linkedTransactionId);
+    if (syncUser) {
+      void saveInvestmentToCloud(syncUser.uid, updatedInv);
+      if (removedEntry?.linkedTransactionId) {
+        void deleteTransactionFromCloud(syncUser.uid, removedEntry.linkedTransactionId);
+      }
     }
     notify(t.messages.txDeleted, 'info');
   };
 
   // Backup / Restore / Reset
-  const handleExportJson = () => {
-    const json = exportDatabaseToJson(db);
-    downloadTextFile(json, `ruhul-finance-backup-${getTodayIso()}.json`, 'application/json');
-    notify(t.messages.backupExported, 'success');
+  const handleExportJson = async () => {
+    try {
+      const json = exportDatabaseToJson(db);
+      const filename = `ruhul-finance-backup-${getTodayIso()}.json`;
+      const result = await exportBackupFile(json, filename);
+      const now = new Date().toISOString();
+      setLastBackupAt(now);
+      setLastBackupAtState(now);
+      setLastBackupExport(result);
+      notify(
+        db.settings.language === 'bn'
+          ? `ব্যাকাপ সেভ হয়েছে: ${result.location}`
+          : `Backup saved to ${result.location}`,
+        'success'
+      );
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Failed to create backup file.',
+        'error'
+      );
+    }
+  };
+
+  const handleShareLastBackup = async () => {
+    if (!lastBackupExport) return;
+    const ok = await shareBackupFile(lastBackupExport);
+    if (!ok && !lastBackupExport.isNative) {
+      notify(
+        db.settings.language === 'bn'
+          ? 'ফাইলটি আপনার Downloads ফোল্ডারে আছে—Google Drive অ্যাপ খুলে আপলোড করুন।'
+          : 'Your backup file is in Downloads—open Google Drive to upload it.',
+        'info'
+      );
+    }
   };
 
   const handleImportJson = (jsonText: string) => {
-    if (!user) return;
+    if (!canOperate) return;
     const res = parseAndValidateBackup(jsonText);
     if (!res.valid || !res.data) {
       notify(res.error ?? 'Invalid JSON file.', 'error');
       return;
     }
     const incoming = res.data;
+    const targetLabel = storageMode === 'offline' ? 'phone data' : 'cloud data';
     setPendingConfirm({
-      title: t.actions.importJson,
-      description: `Restore backup containing ${incoming.accounts.length} accounts, ${incoming.transactions.length} transactions, ${incoming.loans.length} loans, and ${incoming.investments.length} investments? This replaces your cloud data.`,
+      title: db.settings.language === 'bn' ? 'ব্যাকাপ রিস্টোর' : 'Restore Backup',
+      description:
+        db.settings.language === 'bn'
+          ? `এই ফাইলে ${incoming.accounts.length}টি একাউন্ট, ${incoming.transactions.length}টি লেনদেন, ${incoming.loans.length}টি ঋণ এবং ${incoming.investments.length}টি বিনিয়োগ আছে। বর্তমান ডাটা বদলে এগুলো রিস্টোর হবে।`
+          : `Restore backup containing ${incoming.accounts.length} accounts, ${incoming.transactions.length} transactions, ${incoming.loans.length} loans, and ${incoming.investments.length} investments? This replaces your ${targetLabel}.`,
       confirmLabel: t.actions.confirm,
       onConfirm: async () => {
         const previous = db;
         setDb(incoming);
         setPendingConfirm(null);
-        try {
-          await replaceUserDatabaseInCloud(user.uid, previous, incoming);
-          notify(t.messages.backupRestored, 'success');
-        } catch {
-          notify('Failed to upload restored backup to cloud.', 'error');
+        if (storageMode === 'offline') {
+          saveOfflineDatabase(incoming);
+          notify(
+            db.settings.language === 'bn'
+              ? 'ব্যাকাপ সফলভাবে ফোনে রিস্টোর হয়েছে!'
+              : t.messages.backupRestored,
+            'success'
+          );
+          return;
+        }
+        if (syncUser) {
+          try {
+            await replaceUserDatabaseInCloud(syncUser.uid, previous, incoming);
+            notify(t.messages.backupRestored, 'success');
+          } catch {
+            notify('Failed to upload restored backup to cloud.', 'error');
+          }
         }
       },
     });
   };
 
   const handleRequestResetSample = () => {
-    if (!user) return;
+    if (!canOperate) return;
     setPendingConfirm({
       title: t.actions.loadSample,
       description: 'Replace current records with realistic SAR and BDT sample data?',
@@ -897,18 +1021,25 @@ export default function App() {
         setDb(sample);
         setEditingTx(null);
         setPendingConfirm(null);
-        try {
-          await replaceUserDatabaseInCloud(user.uid, previous, sample);
+        if (storageMode === 'offline') {
+          saveOfflineDatabase(sample);
           notify(t.messages.dataResetSample, 'success');
-        } catch {
-          notify('Could not save sample data to cloud.', 'error');
+          return;
+        }
+        if (syncUser) {
+          try {
+            await replaceUserDatabaseInCloud(syncUser.uid, previous, sample);
+            notify(t.messages.dataResetSample, 'success');
+          } catch {
+            notify('Could not save sample data to cloud.', 'error');
+          }
         }
       },
     });
   };
 
   const handleRequestClearAll = () => {
-    if (!user) return;
+    if (!canOperate) return;
     setPendingConfirm({
       title: t.actions.clearAll,
       description:
@@ -922,18 +1053,25 @@ export default function App() {
         setDb(cleared);
         setEditingTx(null);
         setPendingConfirm(null);
-        try {
-          await replaceUserDatabaseInCloud(user.uid, previous, cleared);
+        if (storageMode === 'offline') {
+          saveOfflineDatabase(cleared);
           notify(t.messages.dataCleared, 'info');
-        } catch {
-          notify('Could not clear cloud data.', 'error');
+          return;
+        }
+        if (syncUser) {
+          try {
+            await replaceUserDatabaseInCloud(syncUser.uid, previous, cleared);
+            notify(t.messages.dataCleared, 'info');
+          } catch {
+            notify('Could not clear cloud data.', 'error');
+          }
         }
       },
     });
   };
 
-  // Loading gate
-  if (!authReady || (user && cloudLoading)) {
+  // Loading gate (only when waiting on cloud auth/workspace)
+  if (storageMode === 'cloud' && (!authReady || (user && cloudLoading))) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#F6F8F7] dark:bg-[#0A110E]">
         <p className="font-display text-xl font-bold text-emerald-800 dark:text-emerald-400">
@@ -946,8 +1084,8 @@ export default function App() {
     );
   }
 
-  // Auth gate
-  if (!user) {
+  // Auth gate (bypassed completely in Offline / Local Mode)
+  if (storageMode === 'cloud' && !user) {
     return (
       <>
         <ToastStack toasts={toasts} onDismiss={dismissToast} />
@@ -966,6 +1104,7 @@ export default function App() {
               'success'
             );
           }}
+          onUseOffline={handleEnterOfflineMode}
         />
       </>
     );
@@ -1060,23 +1199,48 @@ export default function App() {
           {/* Account & Quick toggles */}
           <div className="mt-4 space-y-2 border-t border-neutral-100 pt-4 dark:border-neutral-800">
             <div className="flex items-center justify-between gap-2 px-2">
-              <div className="min-w-0">
-                <p className="truncate text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-                  {userDisplayName || user.displayName || 'User'}
-                </p>
-                <p className="truncate text-[11px] text-neutral-500 dark:text-neutral-400">
-                  {user.email}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleSignOut}
-                title="Sign Out"
-                aria-label="Sign Out"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
-              >
-                <LogOut className="h-4 w-4" />
-              </button>
+              {storageMode === 'offline' ? (
+                <>
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 truncate text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                      <Smartphone className="h-3.5 w-3.5 shrink-0" />
+                      <span>{db.settings.language === 'bn' ? 'অফলাইন মোড' : 'Offline Mode'}</span>
+                    </p>
+                    <p className="truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+                      {db.settings.language === 'bn' ? 'ফোনে সেভ করা' : 'Saved on phone'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSwitchToCloud}
+                    title={db.settings.language === 'bn' ? 'ক্লাউড লগইন করুন' : 'Sign In to Cloud'}
+                    aria-label="Sign In to Cloud"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-neutral-400 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/60"
+                  >
+                    <Cloud className="h-4 w-4" />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                      {userDisplayName || user?.displayName || 'User'}
+                    </p>
+                    <p className="truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+                      {user?.email || ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    title="Sign Out"
+                    aria-label="Sign Out"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
+                  >
+                    <LogOut className="h-4 w-4" />
+                  </button>
+                </>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -1271,11 +1435,18 @@ export default function App() {
                 onSaveCategory={handleSaveCategory}
                 onDeleteCategory={handleDeleteCategory}
                 onExportJson={handleExportJson}
+                onShareLastBackup={handleShareLastBackup}
+                canShareLastBackup={Boolean(lastBackupExport)}
                 onImportJson={handleImportJson}
                 onRequestResetSample={handleRequestResetSample}
                 onRequestClearAll={handleRequestClearAll}
-                userDisplayName={userDisplayName || user.displayName || 'User'}
-                userEmail={user.email || ''}
+                storageMode={storageMode}
+                lastBackupAt={lastBackupAt}
+                lastBackupLocation={lastBackupExport?.location ?? null}
+                onSwitchToCloud={handleSwitchToCloud}
+                onSwitchToOffline={handleEnterOfflineMode}
+                userDisplayName={userDisplayName || user?.displayName || 'User'}
+                userEmail={user?.email || ''}
                 onSendPasswordReset={() => void handleSendPasswordReset()}
                 onSignOut={handleSignOut}
               />
