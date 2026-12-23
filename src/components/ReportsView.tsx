@@ -45,7 +45,7 @@ interface ReportsViewProps {
   onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
 
-type PeriodMode = 'daily' | 'monthly' | 'yearly';
+type PeriodMode = 'all' | 'daily' | 'monthly' | 'yearly';
 
 const CATEGORY_COLORS = [
   '#047857',
@@ -75,7 +75,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const areaChartRef = useRef<HTMLElement | null>(null);
   const categoryRef = useRef<HTMLElement | null>(null);
   const accountsRef = useRef<HTMLElement | null>(null);
-  const [periodMode, setPeriodMode] = useState<PeriodMode>('monthly');
+  const [periodMode, setPeriodMode] = useState<PeriodMode>('all');
   const [selectedDate, setSelectedDate] = useState(getTodayIso());
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthKey());
   const [selectedYear, setSelectedYear] = useState(String(new Date().getFullYear()));
@@ -84,15 +84,26 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
 
   const periodPrefix =
-    periodMode === 'daily'
-      ? selectedDate
-      : periodMode === 'monthly'
-        ? selectedMonth
-        : selectedYear;
+    periodMode === 'all'
+      ? ''
+      : periodMode === 'daily'
+        ? selectedDate
+        : periodMode === 'monthly'
+          ? selectedMonth
+          : selectedYear;
+
+  const periodDisplayLabel =
+    periodMode === 'all'
+      ? language === 'bn'
+        ? 'সব সময়'
+        : 'All Time'
+      : periodPrefix;
+
+  const periodFileSlug = periodMode === 'all' ? 'all-time' : periodPrefix;
 
   const filteredPeriodTxs = useMemo(() => {
     return transactions.filter((tx) => {
-      if (!tx.date.startsWith(periodPrefix)) return false;
+      if (periodPrefix && !tx.date.startsWith(periodPrefix)) return false;
       if (accountFilter !== 'all' && tx.accountId !== accountFilter) return false;
       if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) return false;
       return true;
@@ -117,6 +128,38 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const activeCurrencySummary = chartCurrency === 'SAR' ? sarSummary : bdtSummary;
 
   const trendSeries = useMemo(() => {
+    if (periodMode === 'all') {
+      const monthSet = new Set<string>();
+      for (const tx of transactions) {
+        if (tx.currency === chartCurrency && tx.date && tx.date.length >= 7) {
+          if (accountFilter !== 'all' && tx.accountId !== accountFilter) continue;
+          if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) continue;
+          monthSet.add(tx.date.slice(0, 7));
+        }
+      }
+      const months =
+        monthSet.size > 0
+          ? Array.from(monthSet).sort()
+          : getLastNMonthKeys(6, getCurrentMonthKey());
+      return months.map((mk) => {
+        let income = 0;
+        let expense = 0;
+        for (const tx of transactions) {
+          if (tx.currency !== chartCurrency || !tx.date.startsWith(mk)) continue;
+          if (accountFilter !== 'all' && tx.accountId !== accountFilter) continue;
+          if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) continue;
+          if (isTxCountedAsIncome(tx)) income += tx.amount;
+          else if (isTxCountedAsExpense(tx)) expense += tx.amount;
+        }
+        return {
+          label: formatMonthLabel(mk),
+          income,
+          expense,
+          savings: income - expense,
+        };
+      });
+    }
+
     if (periodMode === 'yearly') {
       const months = Array.from({ length: 12 }, (_, i) => `${selectedYear}-${String(i + 1).padStart(2, '0')}`);
       return months.map((mk) => {
@@ -241,8 +284,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
         <ExportMediaButtons
           targetRef={pageRef}
-          filenameBase={`ruhul-finance-report-${periodMode}-${periodPrefix}`}
-          title={`${t.reports.title} · ${periodPrefix}`}
+          filenameBase={`ruhul-finance-report-${periodMode}-${periodFileSlug}`}
+          title={`${t.reports.title} · ${periodDisplayLabel}`}
           isDark={isDark}
           isBengali={language === 'bn'}
           onNotify={onNotify}
@@ -251,8 +294,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
       {/* Filters toolbar */}
       <div data-export-ignore="true" className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#121D18]">
-        <div className="flex items-center gap-1 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800/80">
-          {(['daily', 'monthly', 'yearly'] as const).map((mode) => (
+        <div className="flex flex-wrap items-center gap-1 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800/80">
+          {(['all', 'daily', 'monthly', 'yearly'] as const).map((mode) => (
             <button
               key={mode}
               type="button"
@@ -263,7 +306,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   : 'text-neutral-600 dark:text-neutral-300'
               }`}
             >
-              {t.reports[mode]}
+              {mode === 'all' ? (language === 'bn' ? 'সব সময়' : 'All Time') : t.reports[mode]}
             </button>
           ))}
         </div>
@@ -329,12 +372,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       <div ref={summaryRef} className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
-            {language === 'bn' ? 'সময়ভিত্তিক সারসংক্ষেপ' : 'Period Summary'} · {periodPrefix}
+            {language === 'bn' ? 'সময়ভিত্তিক সারসংক্ষেপ' : 'Period Summary'} · {periodDisplayLabel}
           </p>
           <ExportMediaButtons
             targetRef={summaryRef}
-            filenameBase={`ruhul-finance-summary-${periodPrefix}`}
-            title={`${language === 'bn' ? 'সারসংক্ষেপ' : 'Summary'} · ${periodPrefix}`}
+            filenameBase={`ruhul-finance-summary-${periodFileSlug}`}
+            title={`${language === 'bn' ? 'সারসংক্ষেপ' : 'Summary'} · ${periodDisplayLabel}`}
             isDark={isDark}
             isBengali={language === 'bn'}
             compact
@@ -354,7 +397,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           >
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-neutral-800 dark:text-neutral-100">
-                {title} · {periodPrefix}
+                {title} · {periodDisplayLabel}
               </h2>
               <button
                 type="button"
@@ -409,16 +452,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 {t.reports.incomeVsExpense} ({chartCurrency})
               </h3>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                {periodMode === 'daily'
-                  ? '7-day window'
-                  : periodMode === 'monthly'
-                    ? '6-month comparison'
-                    : `Months in ${selectedYear}`}
+                {periodMode === 'all'
+                  ? language === 'bn'
+                    ? 'সব মাসের তুলনা'
+                    : 'All recorded months'
+                  : periodMode === 'daily'
+                    ? '7-day window'
+                    : periodMode === 'monthly'
+                      ? '6-month comparison'
+                      : `Months in ${selectedYear}`}
               </p>
             </div>
             <ExportMediaButtons
               targetRef={barChartRef}
-              filenameBase={`ruhul-finance-income-expense-${chartCurrency}-${periodPrefix}`}
+              filenameBase={`ruhul-finance-income-expense-${chartCurrency}-${periodFileSlug}`}
               title={`${t.reports.incomeVsExpense} (${chartCurrency})`}
               isDark={isDark}
               isBengali={language === 'bn'}
@@ -466,7 +513,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
             <ExportMediaButtons
               targetRef={areaChartRef}
-              filenameBase={`ruhul-finance-savings-${chartCurrency}-${periodPrefix}`}
+              filenameBase={`ruhul-finance-savings-${chartCurrency}-${periodFileSlug}`}
               title={`${t.reports.savingsTrend} (${chartCurrency})`}
               isDark={isDark}
               isBengali={language === 'bn'}
@@ -521,7 +568,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </h3>
             <ExportMediaButtons
               targetRef={categoryRef}
-              filenameBase={`ruhul-finance-categories-${chartCurrency}-${periodPrefix}`}
+              filenameBase={`ruhul-finance-categories-${chartCurrency}-${periodFileSlug}`}
               title={`${t.reports.categoryExpenses} (${chartCurrency})`}
               isDark={isDark}
               isBengali={language === 'bn'}
@@ -589,7 +636,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </h3>
             <ExportMediaButtons
               targetRef={accountsRef}
-              filenameBase={`ruhul-finance-balances-${periodPrefix}`}
+              filenameBase={`ruhul-finance-balances-${periodFileSlug}`}
               title={t.reports.accountBalances}
               isDark={isDark}
               isBengali={language === 'bn'}

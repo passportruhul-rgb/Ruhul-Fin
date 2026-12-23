@@ -144,8 +144,14 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const isRemittanceCategory =
     mode !== 'transfer' && (selectedCategory?.name.toLowerCase().includes('remittance') ?? false);
 
-  const resetFormFields = (nextMode: UnifiedEntryMode = mode, nextCurrency: Currency = currency) => {
-    setDate(getTodayIso());
+  const resetFormFields = (
+    nextMode: UnifiedEntryMode = mode,
+    nextCurrency: Currency = currency,
+    keepDate = false
+  ) => {
+    if (!keepDate) {
+      setDate(getTodayIso());
+    }
     setCurrency(nextCurrency);
     const sameCurrAccs = accounts.filter((a) => a.currency === nextCurrency);
     setAccountId(sameCurrAccs[0]?.id ?? '');
@@ -402,7 +408,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         description: description.trim() || fallbackDesc,
         notes: notes.trim() || undefined,
       });
-      resetFormFields(mode, currency);
+      resetFormFields(mode, currency, true);
       return;
     }
 
@@ -428,7 +434,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         refName: refNameFinal,
         dueDate: dueDate || undefined,
       });
-      resetFormFields(mode, currency);
+      resetFormFields(mode, currency, true);
       return;
     }
 
@@ -453,7 +459,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         refId: selectedLoan.id,
         refName: selectedLoan.counterparty,
       });
-      resetFormFields(mode, currency);
+      resetFormFields(mode, currency, true);
       return;
     }
 
@@ -478,7 +484,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         organization: organization.trim() || undefined,
         investmentCategory: invCategory,
       });
-      resetFormFields(mode, currency);
+      resetFormFields(mode, currency, true);
       return;
     }
 
@@ -506,7 +512,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         refName: selectedInv.name,
         noAccountImpact: mode === 'inv_loss' ? noAccountImpact : false,
       });
-      resetFormFields(mode, currency);
+      resetFormFields(mode, currency, true);
     }
   };
 
@@ -685,9 +691,20 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           </div>
 
           <div>
-            <label htmlFor="tx-date" className={labelClass}>
-              {t.form.date}
-            </label>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label htmlFor="tx-date" className="text-xs font-semibold text-neutral-600 dark:text-neutral-300">
+                {t.form.date}
+              </label>
+              {date !== getTodayIso() && (
+                <button
+                  type="button"
+                  onClick={() => setDate(getTodayIso())}
+                  className="text-[11px] font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
+                >
+                  {isBn ? 'আজকের তারিখ' : 'Today'}
+                </button>
+              )}
+            </div>
             <input
               id="tx-date"
               type="date"

@@ -14,6 +14,7 @@ import {
   downloadTextFile,
   exportTransactionsCsv,
   formatMoney,
+  getCurrentMonthKey,
   getTodayIso,
   isTxCountedAsExpense,
   isTxCountedAsIncome,
@@ -52,11 +53,27 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
   const [typeFilter, setTypeFilter] = useState<'all' | TransactionType>('all');
   const [currencyFilter, setCurrencyFilter] = useState<'all' | Currency>('all');
   const [accountFilter, setAccountFilter] = useState<string>('all');
+  const [dateMode, setDateMode] = useState<'all' | 'month' | 'year'>('all');
+  const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentMonthKey());
+  const [selectedYear, setSelectedYear] = useState<string>(String(new Date().getFullYear()));
+
+  const availableYears = useMemo(() => {
+    const current = new Date().getFullYear();
+    const set = new Set<string>([String(current), String(current - 1)]);
+    for (const tx of transactions) {
+      if (tx.date && tx.date.length >= 4) set.add(tx.date.slice(0, 4));
+    }
+    return Array.from(set).sort().reverse();
+  }, [transactions]);
+
+  const datePrefix =
+    dateMode === 'month' ? selectedMonth : dateMode === 'year' ? selectedYear : '';
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return [...transactions]
       .filter((tx) => {
+        if (datePrefix && !tx.date.startsWith(datePrefix)) return false;
         if (typeFilter !== 'all' && tx.type !== typeFilter) return false;
         if (currencyFilter !== 'all' && tx.currency !== currencyFilter) return false;
         if (
@@ -84,7 +101,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
           ? b.createdAt.localeCompare(a.createdAt)
           : b.date.localeCompare(a.date)
       );
-  }, [transactions, search, typeFilter, currencyFilter, accountFilter, accounts, categories]);
+  }, [transactions, search, datePrefix, typeFilter, currencyFilter, accountFilter, accounts, categories]);
 
   // Separate totals for filtered SAR & BDT (never combined)
   const totals = useMemo(() => {
@@ -198,6 +215,42 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
               </option>
             ))}
           </select>
+
+          <select
+            value={dateMode}
+            onChange={(e) => setDateMode(e.target.value as 'all' | 'month' | 'year')}
+            aria-label={language === 'bn' ? 'সময় অনুযায়ী ফিল্টার' : 'Filter by period'}
+            className="min-h-[40px] rounded-xl border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200"
+          >
+            <option value="all">{language === 'bn' ? 'সব সময়' : 'All Time'}</option>
+            <option value="month">{language === 'bn' ? 'নির্দিষ্ট মাস' : 'By Month'}</option>
+            <option value="year">{language === 'bn' ? 'নির্দিষ্ট বছর' : 'By Year'}</option>
+          </select>
+
+          {dateMode === 'month' && (
+            <input
+              type="month"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value || getCurrentMonthKey())}
+              aria-label={language === 'bn' ? 'মাস নির্বাচন' : 'Select month'}
+              className="min-h-[40px] rounded-xl border border-neutral-200 bg-white px-3 font-mono text-xs font-medium text-neutral-700 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200"
+            />
+          )}
+
+          {dateMode === 'year' && (
+            <select
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(e.target.value)}
+              aria-label={language === 'bn' ? 'বছর নির্বাচন' : 'Select year'}
+              className="min-h-[40px] rounded-xl border border-neutral-200 bg-white px-3 font-mono text-xs font-medium text-neutral-700 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200"
+            >
+              {availableYears.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       </div>
 

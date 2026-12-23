@@ -67,15 +67,57 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const accountModalExportRef = useRef<HTMLDivElement | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const currentMonth = getCurrentMonthKey();
+  const [periodMode, setPeriodMode] = useState<'all' | 'this_month' | 'month' | 'year'>('all');
+  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonth);
+  const [selectedYear, setSelectedYear] = useState<string>(String(new Date().getFullYear()));
+
+  const availableYears = useMemo(() => {
+    const current = new Date().getFullYear();
+    const set = new Set<string>([String(current), String(current - 1)]);
+    for (const tx of transactions) {
+      if (tx.date && tx.date.length >= 4) set.add(tx.date.slice(0, 4));
+    }
+    return Array.from(set).sort().reverse();
+  }, [transactions]);
+
+  const periodPrefix =
+    periodMode === 'all'
+      ? undefined
+      : periodMode === 'this_month'
+        ? currentMonth
+        : periodMode === 'month'
+          ? selectedMonth
+          : selectedYear;
+
+  const periodLabel =
+    periodMode === 'all'
+      ? language === 'bn'
+        ? 'সব সময় (সকল তারিখ)'
+        : 'All Time'
+      : periodMode === 'this_month'
+        ? formatMonthLabel(currentMonth)
+        : periodMode === 'month'
+          ? formatMonthLabel(selectedMonth)
+          : selectedYear;
 
   const sarSummary = useMemo(
-    () => computeCurrencySummary('SAR', accounts, transactions, currentMonth),
-    [accounts, transactions, currentMonth]
+    () => computeCurrencySummary('SAR', accounts, transactions, periodPrefix),
+    [accounts, transactions, periodPrefix]
   );
 
   const bdtSummary = useMemo(
-    () => computeCurrencySummary('BDT', accounts, transactions, currentMonth),
-    [accounts, transactions, currentMonth]
+    () => computeCurrencySummary('BDT', accounts, transactions, periodPrefix),
+    [accounts, transactions, periodPrefix]
+  );
+
+  const sarOpeningTotal = useMemo(
+    () => accounts.filter((a) => a.currency === 'SAR').reduce((sum, a) => sum + a.openingBalance, 0),
+    [accounts]
+  );
+
+  const bdtOpeningTotal = useMemo(
+    () => accounts.filter((a) => a.currency === 'BDT').reduce((sum, a) => sum + a.openingBalance, 0),
+    [accounts]
   );
 
   const accountBalances = useMemo(
@@ -127,18 +169,73 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {t.dashboard.greeting}
           </h1>
           <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-            {t.dashboard.subtitle} · {formatMonthLabel(currentMonth)}
+            {t.dashboard.subtitle} · {periodLabel}
           </p>
         </div>
 
         <ExportMediaButtons
           targetRef={pageRef}
-          filenameBase="ruhul-finance-overview"
-          title={language === 'bn' ? 'সার্বিক হিসাব ও ব্যালেন্স' : 'Financial Overview'}
+          filenameBase={`ruhul-finance-overview-${periodPrefix ?? 'all-time'}`}
+          title={`${language === 'bn' ? 'সার্বিক হিসাব ও ব্যালেন্স' : 'Financial Overview'} · ${periodLabel}`}
           isDark={isDark}
           isBengali={language === 'bn'}
           onNotify={onNotify}
         />
+      </div>
+
+      {/* Period selector for Income / Expense / Savings (Total Balance is always all-time) */}
+      <div
+        data-export-ignore="true"
+        className="flex flex-wrap items-center gap-2"
+      >
+        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-neutral-200 bg-white p-1 dark:border-neutral-800 dark:bg-[#121D18]">
+          {(
+            [
+              { id: 'all', label: language === 'bn' ? 'সব সময়' : 'All Time' },
+              { id: 'this_month', label: language === 'bn' ? 'এই মাস' : 'This Month' },
+              { id: 'month', label: language === 'bn' ? 'মাস' : 'Month' },
+              { id: 'year', label: language === 'bn' ? 'বছর' : 'Year' },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setPeriodMode(item.id)}
+              className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                periodMode === item.id
+                  ? 'bg-emerald-700 text-white dark:bg-emerald-600'
+                  : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        {periodMode === 'month' && (
+          <input
+            type="month"
+            value={selectedMonth}
+            onChange={(e) => setSelectedMonth(e.target.value || currentMonth)}
+            aria-label={language === 'bn' ? 'মাস নির্বাচন করুন' : 'Select month'}
+            className="min-h-[40px] rounded-xl border border-neutral-200 bg-white px-3 font-mono text-xs font-medium text-neutral-700 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-200"
+          />
+        )}
+
+        {periodMode === 'year' && (
+          <select
+            value={selectedYear}
+            onChange={(e) => setSelectedYear(e.target.value)}
+            aria-label={language === 'bn' ? 'বছর নির্বাচন করুন' : 'Select year'}
+            className="min-h-[40px] rounded-xl border border-neutral-200 bg-white px-3 font-mono text-xs font-medium text-neutral-700 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-200"
+          >
+            {availableYears.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
       {/* Dual independent currency balance cards (NEVER combined) */}
@@ -179,6 +276,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </p>
             </div>
           </div>
+          {sarOpeningTotal !== 0 && (
+            <p className="mt-3 text-[11px] text-emerald-100/75">
+              {t.form.openingBalance}:{' '}
+              <span className="font-mono tabular-nums">
+                {formatMoney(sarOpeningTotal, 'SAR', currencyDisplay)}
+              </span>
+            </p>
+          )}
         </div>
 
         {/* BDT Card — clean light/dark surface */}
@@ -223,6 +328,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </p>
             </div>
           </div>
+          {bdtOpeningTotal !== 0 && (
+            <p className="mt-3 text-[11px] text-neutral-500 dark:text-neutral-400">
+              {t.form.openingBalance}:{' '}
+              <span className="font-mono tabular-nums">
+                {formatMoney(bdtOpeningTotal, 'BDT', currencyDisplay)}
+              </span>
+            </p>
+          )}
         </div>
       </section>
 
