@@ -82,6 +82,10 @@ export interface Transaction {
   refAction?: TransactionRefAction;
   refName?: string;
   noAccountImpact?: boolean;
+  exchangeRate?: number; // e.g. 32.45 BDT per 1 SAR for remittance pairs
+  linkedPairTxId?: string; // links SAR remittance expense <-> BDT remittance income
+  counterpartCurrency?: Currency;
+  counterpartAmount?: number;
   createdAt: string;
   updatedAt: string;
 }

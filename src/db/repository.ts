@@ -5,6 +5,7 @@ import { FinanceDatabase, Language, ThemeMode } from '../types/finance';
 import { createDefaultAccounts, createDefaultCategories, createEmptyDatabase, createSeedDatabase, SCHEMA_VERSION } from './seed';
 
 export type StorageMode = 'cloud' | 'offline';
+export type AutoBackupInterval = 'off' | 'daily' | 'weekly' | 'monthly';
 
 export interface BackupExportResult {
   filename: string;
@@ -19,6 +20,98 @@ const STORAGE_KEY = 'ruhul_finance_db_v1';
 const MODE_KEY = 'ruhul_finance_mode_v1';
 const OFFLINE_DB_KEY = 'ruhul_finance_offline_db_v1';
 const LAST_BACKUP_KEY = 'ruhul_finance_last_backup_v1';
+const AUTO_BACKUP_INTERVAL_KEY = 'ruhul_finance_auto_backup_interval_v1';
+const AUTO_BACKUP_SNAPSHOT_KEY = 'ruhul_finance_auto_backup_snapshot_v1';
+export const AUTO_BACKUP_FILENAME = 'ruhul-finance-auto-backup.json';
+
+export function getAutoBackupInterval(): AutoBackupInterval {
+  try {
+    const val = window.localStorage.getItem(AUTO_BACKUP_INTERVAL_KEY);
+    if (val === 'daily' || val === 'weekly' || val === 'monthly') return val;
+    return 'off';
+  } catch {
+    return 'off';
+  }
+}
+
+export function setAutoBackupInterval(interval: AutoBackupInterval): void {
+  try {
+    window.localStorage.setItem(AUTO_BACKUP_INTERVAL_KEY, interval);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getAutoBackupIntervalMs(interval: AutoBackupInterval): number {
+  switch (interval) {
+    case 'daily':
+      return 24 * 60 * 60 * 1000;
+    case 'weekly':
+      return 7 * 24 * 60 * 60 * 1000;
+    case 'monthly':
+      return 30 * 24 * 60 * 60 * 1000;
+    default:
+      return 0;
+  }
+}
+
+export function isAutoBackupDue(
+  interval: AutoBackupInterval,
+  lastBackupAt: string | null
+): boolean {
+  const ms = getAutoBackupIntervalMs(interval);
+  if (ms <= 0) return false;
+  if (!lastBackupAt) return true;
+  const parsed = new Date(lastBackupAt).getTime();
+  if (!Number.isFinite(parsed)) return true;
+  return Date.now() - parsed >= ms;
+}
+
+export function getNextAutoBackupAt(
+  interval: AutoBackupInterval,
+  lastBackupAt: string | null
+): string | null {
+  const ms = getAutoBackupIntervalMs(interval);
+  if (ms <= 0) return null;
+  const base = lastBackupAt ? new Date(lastBackupAt).getTime() : Date.now();
+  if (!Number.isFinite(base)) return null;
+  return new Date(base + ms).toISOString();
+}
+
+export async function saveAutoBackupRewrite(jsonText: string): Promise<BackupExportResult> {
+  if (Capacitor.isNativePlatform()) {
+    const relativePath = `RuhulFinance/${AUTO_BACKUP_FILENAME}`;
+    const writeRes = await Filesystem.writeFile({
+      path: relativePath,
+      data: jsonText,
+      directory: Directory.Documents,
+      encoding: Encoding.UTF8,
+      recursive: true,
+    });
+    return {
+      filename: AUTO_BACKUP_FILENAME,
+      location: `Documents/${relativePath}`,
+      nativeUri: writeRes.uri,
+      isNative: true,
+      shared: false,
+    };
+  }
+
+  try {
+    window.localStorage.setItem(AUTO_BACKUP_SNAPSHOT_KEY, jsonText);
+  } catch {
+    // Ignore storage quota errors
+  }
+
+  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+  return {
+    filename: AUTO_BACKUP_FILENAME,
+    location: `Auto-Backup Snapshot (${AUTO_BACKUP_FILENAME})`,
+    blob,
+    isNative: false,
+    shared: false,
+  };
+}
 
 export function getStorageMode(): StorageMode {
   try {

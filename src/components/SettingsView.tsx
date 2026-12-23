@@ -4,9 +4,12 @@ import {
   Download,
   KeyRound,
   LogOut,
+  MapPin,
   Moon,
   Pencil,
+  Phone,
   Plus,
+  RefreshCw,
   RotateCcw,
   Share2,
   Smartphone,
@@ -14,7 +17,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { StorageMode } from '../db/repository';
+import { AutoBackupInterval, getNextAutoBackupAt, StorageMode } from '../db/repository';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
   Account,
@@ -52,6 +55,9 @@ interface SettingsViewProps {
   onRequestResetSample: () => void;
   onRequestClearAll: () => void;
   storageMode: StorageMode;
+  autoBackupInterval: AutoBackupInterval;
+  onChangeAutoBackupInterval: (interval: AutoBackupInterval) => void;
+  onRunAutoBackupNow: () => void | Promise<void>;
   lastBackupAt: string | null;
   lastBackupLocation?: string | null;
   onSwitchToCloud: () => void;
@@ -81,6 +87,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onRequestResetSample,
   onRequestClearAll,
   storageMode,
+  autoBackupInterval,
+  onChangeAutoBackupInterval,
+  onRunAutoBackupNow,
   lastBackupAt,
   lastBackupLocation,
   onSwitchToCloud,
@@ -724,6 +733,82 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="hidden"
             />
           </div>
+
+          {/* Optional Auto-Backup Schedule (rewrites single fixed file) */}
+          <div className="mt-5 border-t border-neutral-100 pt-4 dark:border-neutral-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-neutral-700 dark:text-neutral-200">
+                {settings.language === 'bn'
+                  ? 'অটো ব্যাকাপ সিডিউল (ঐচ্ছিক)'
+                  : 'Auto-Backup Schedule (Optional)'}
+              </p>
+              {autoBackupInterval !== 'off' && (
+                <button
+                  type="button"
+                  onClick={() => void onRunAutoBackupNow()}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>{settings.language === 'bn' ? 'এখনই আপডেট' : 'Update Now'}</span>
+                </button>
+              )}
+            </div>
+            <div className="mt-2 grid grid-cols-4 gap-1.5 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800">
+              {(
+                [
+                  { id: 'off', en: 'Off', bn: 'বন্ধ' },
+                  { id: 'daily', en: '1 Day', bn: '১ দিন' },
+                  { id: 'weekly', en: '1 Week', bn: '১ সপ্তাহ' },
+                  { id: 'monthly', en: '1 Month', bn: '১ মাস' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onChangeAutoBackupInterval(opt.id)}
+                  className={`min-h-[34px] rounded-lg px-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    autoBackupInterval === opt.id
+                      ? 'bg-emerald-700 text-white dark:bg-emerald-600'
+                      : 'text-neutral-600 dark:text-neutral-300'
+                  }`}
+                >
+                  {settings.language === 'bn' ? opt.bn : opt.en}
+                </button>
+              ))}
+            </div>
+            {autoBackupInterval !== 'off' && (
+              <p className="mt-2 text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                {settings.language === 'bn' ? (
+                  <>
+                    পরবর্তী অটো আপডেট:{' '}
+                    <span className="font-semibold text-neutral-700 dark:text-neutral-200">
+                      {(() => {
+                        const nextIso = getNextAutoBackupAt(autoBackupInterval, lastBackupAt);
+                        return nextIso
+                          ? new Date(nextIso).toLocaleDateString('bn-BD', { dateStyle: 'medium' })
+                          : 'শীঘ্রই';
+                      })()}
+                    </span>
+                    । নির্ধারিত সময়ে অ্যাপ খুললে একই ফাইল (
+                    <span className="font-mono">ruhul-finance-auto-backup.json</span>) অটো রিরাইট হয়ে আপডেট হবে; Google Drive-এ রাখতে এক ক্লিকে শেয়ার বাটন চাপুন।
+                  </>
+                ) : (
+                  <>
+                    Next auto-update:{' '}
+                    <span className="font-semibold text-neutral-700 dark:text-neutral-200">
+                      {(() => {
+                        const nextIso = getNextAutoBackupAt(autoBackupInterval, lastBackupAt);
+                        return nextIso
+                          ? new Date(nextIso).toLocaleDateString('en-US', { dateStyle: 'medium' })
+                          : 'Soon';
+                      })()}
+                    </span>
+                    . Rewrites <span className="font-mono">ruhul-finance-auto-backup.json</span> automatically when opened; tap Share anytime to update your Google Drive copy.
+                  </>
+                )}
+              </p>
+            )}
+          </div>
         </section>
 
         <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
@@ -751,6 +836,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </section>
       </div>
+
+      {/* About App & Developer Info */}
+      <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
+        <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+          {settings.language === 'bn' ? 'অ্যাপ পরিচিতি (About)' : 'About'}
+        </p>
+        <div className="mt-4 flex flex-col items-start gap-4 sm:flex-row sm:items-center">
+          <img
+            src="/pwa-512x512.png"
+            alt="Ruhul Amin"
+            className="h-20 w-20 shrink-0 rounded-2xl object-cover object-top ring-2 ring-emerald-700/20"
+          />
+          <div className="min-w-0 space-y-1.5">
+            <h2 className="text-lg font-bold tracking-tight text-neutral-900 dark:text-neutral-50">
+              {settings.language === 'bn' ? 'রুহুল আমিন' : 'Ruhul Amin'}
+            </h2>
+            <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+              {settings.language === 'bn'
+                ? 'রুহুল ফাইন্যান্স · ব্যক্তিগত SAR ও BDT হিসাবরক্ষক'
+                : 'Ruhul Finance · Personal SAR & BDT Ledger'}
+            </p>
+            <div className="flex flex-col gap-1.5 pt-1 text-sm text-neutral-700 dark:text-neutral-200">
+              <a
+                href="tel:01841966237"
+                className="inline-flex w-fit items-center gap-2 font-mono font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+              >
+                <Phone className="h-4 w-4 shrink-0" />
+                <span>{settings.language === 'bn' ? '০১৮৪১৯৬৬২৩৭' : '01841966237'}</span>
+              </a>
+              <p className="inline-flex items-start gap-2 text-xs text-neutral-600 dark:text-neutral-300 sm:text-sm">
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                <span>
+                  {settings.language === 'bn'
+                    ? 'বড় কয়া, বাগমারা, রাজশাহী'
+                    : 'Boro Koya, Bagmara, Rajshahi'}
+                </span>
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   );
 };

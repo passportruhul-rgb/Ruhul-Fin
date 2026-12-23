@@ -179,6 +179,21 @@ export const TransactionRow: React.FC<TransactionRowProps> = ({
             {signPrefix}
             {formatMoney(transaction.amount, transaction.currency, currencyDisplay)}
           </p>
+          {typeof transaction.exchangeRate === 'number' && transaction.exchangeRate > 0 && (
+            <p className="mt-0.5 whitespace-nowrap font-mono text-[10px] font-medium leading-snug tabular-nums text-emerald-700/90 dark:text-emerald-400/90">
+              {transaction.currency === 'BDT'
+                ? `@ ${Number(transaction.exchangeRate.toFixed(4))}${
+                    transaction.counterpartAmount
+                      ? ` · ${transaction.counterpartAmount} SAR`
+                      : ''
+                  }`
+                : `${
+                    transaction.counterpartAmount
+                      ? `→ ${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(transaction.counterpartAmount)} BDT · `
+                      : ''
+                  }@ ${Number(transaction.exchangeRate.toFixed(4))}`}
+            </p>
+          )}
           <p className="mt-0.5 whitespace-nowrap text-[11px] font-medium leading-snug text-neutral-400 dark:text-neutral-500">
             {typeLabel}
           </p>

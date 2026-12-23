@@ -42,6 +42,17 @@ export interface UnifiedEntrySubmitPayload {
   noAccountImpact?: boolean;
 }
 
+export interface RemittanceBridgePayload {
+  date: string;
+  sarAccountId: string;
+  sarCategoryId?: string;
+  sarAmount: number;
+  bdtAccountId: string;
+  bdtAmount: number;
+  description: string;
+  notes?: string;
+}
+
 interface TransactionFormViewProps {
   accounts: Account[];
   categories: Category[];
@@ -55,6 +66,7 @@ interface TransactionFormViewProps {
   t: Translations;
   onSaveStandard: (tx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>, editingId?: string) => void;
   onSaveUnified: (payload: UnifiedEntrySubmitPayload) => void;
+  onSaveRemittancePair: (payload: RemittanceBridgePayload) => void;
   onCancelEdit: () => void;
   onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
@@ -87,6 +99,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   t,
   onSaveStandard,
   onSaveUnified,
+  onSaveRemittancePair,
   onCancelEdit,
   onNotify,
 }) => {
@@ -109,6 +122,15 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const [invCategory, setInvCategory] = useState<string>('Business');
   const [dueDate, setDueDate] = useState<string>('');
   const [noAccountImpact, setNoAccountImpact] = useState<boolean>(false);
+
+  // SAR -> BDT Remittance bridge state
+  const bdtAccounts = useMemo(
+    () => accounts.filter((a) => a.currency === 'BDT'),
+    [accounts]
+  );
+  const [creditBdt, setCreditBdt] = useState<boolean>(true);
+  const [bdtAccountId, setBdtAccountId] = useState<string>(() => bdtAccounts[0]?.id ?? '');
+  const [bdtAmount, setBdtAmount] = useState<string>('');
 
   const isLoanMode = mode === 'loan_given' || mode === 'loan_taken' || mode === 'loan_repay';
   const isInvMode = mode === 'inv_principal' || mode === 'inv_return' || mode === 'inv_profit' || mode === 'inv_loss';
@@ -142,7 +164,30 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const selectedCategory = categories.find((c) => c.id === categoryId);
 
   const isRemittanceCategory =
-    mode !== 'transfer' && (selectedCategory?.name.toLowerCase().includes('remittance') ?? false);
+    mode !== 'transfer' &&
+    Boolean(selectedCategory && /remit|রেমিট|hundi|হুন্ডি/i.test(selectedCategory.name));
+
+  const showRemittanceBridge =
+    !editingTransaction &&
+    mode === 'expense' &&
+    currency === 'SAR' &&
+    isRemittanceCategory &&
+    bdtAccounts.length > 0;
+
+  const computedExchangeRate = useMemo(() => {
+    const sarVal = Number(amount);
+    const bdtVal = Number(bdtAmount);
+    if (!Number.isFinite(sarVal) || sarVal <= 0 || !Number.isFinite(bdtVal) || bdtVal <= 0) {
+      return null;
+    }
+    return Math.round((bdtVal / sarVal) * 10000) / 10000;
+  }, [amount, bdtAmount]);
+
+  useEffect(() => {
+    if (!bdtAccounts.some((a) => a.id === bdtAccountId)) {
+      setBdtAccountId(bdtAccounts[0]?.id ?? '');
+    }
+  }, [bdtAccounts, bdtAccountId]);
 
   const resetFormFields = (
     nextMode: UnifiedEntryMode = mode,
@@ -163,6 +208,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       setCategoryId('');
     }
     setAmount('');
+    setBdtAmount('');
     setDescription('');
     setNotes('');
     setNewRefName('');
@@ -282,6 +328,10 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       case 'income':
         return `${selectedCategory?.name ?? (isBn ? 'আয়ের খাত' : 'Income')} → ${accName} (+)`;
       case 'expense':
+        if (showRemittanceBridge && creditBdt && computedExchangeRate && bdtAccountId) {
+          const bdtAccName = bdtAccounts.find((a) => a.id === bdtAccountId)?.name ?? 'BDT Bank';
+          return `${accName} (-) ${amount} SAR → ${bdtAccName} (+) ${bdtAmount} BDT · @ ${computedExchangeRate} BDT/SAR`;
+        }
         return `${accName} (-) → ${selectedCategory?.name ?? (isBn ? 'ব্যয়ের খাত' : 'Expense')}`;
       case 'transfer':
         return `${accName} (-) → ${toName} (+)`;
@@ -319,7 +369,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           : `${accName} (-) → ${what} (${isBn ? 'বিনিয়োগ লসে যোগ হবে' : 'Auto-added to Investment Loss'})`;
       }
     }
-  }, [mode, selectedAccount, selectedToAccount, selectedCategory, selectedLoan, selectedInv, selectedRefId, newRefName, noAccountImpact, isBn]);
+  }, [mode, selectedAccount, selectedToAccount, selectedCategory, selectedLoan, selectedInv, selectedRefId, newRefName, noAccountImpact, isBn, showRemittanceBridge, creditBdt, computedExchangeRate, bdtAccountId, bdtAccounts, amount, bdtAmount]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -396,6 +446,40 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         mode === 'transfer'
           ? `${fromAcc.name} → ${accounts.find((a) => a.id === toAccountId)?.name ?? ''}`
           : selectedCategory?.name ?? (mode === 'income' ? t.actions.income : t.actions.expense);
+
+      // Linked SAR -> BDT remittance pair with auto-calculated exchange rate
+      if (showRemittanceBridge && creditBdt && bdtAmount.trim()) {
+        const parsedBdt = Number(bdtAmount);
+        if (!Number.isFinite(parsedBdt) || parsedBdt <= 0) {
+          setError(
+            isBn
+              ? 'বাংলাদেশে প্রাপ্ত সঠিক BDT টাকার পরিমাণ লিখুন।'
+              : 'Please enter a valid BDT amount received in Bangladesh.'
+          );
+          return;
+        }
+        const targetBdtAcc = bdtAccounts.find((a) => a.id === bdtAccountId);
+        if (!targetBdtAcc) {
+          setError(
+            isBn
+              ? 'বাংলাদেশের একটি BDT ব্যাংক/ওয়ালেট নির্বাচন করুন।'
+              : 'Please select a destination BDT account.'
+          );
+          return;
+        }
+        onSaveRemittancePair({
+          date: date || getTodayIso(),
+          sarAccountId: fromAcc.id,
+          sarCategoryId: categoryId || undefined,
+          sarAmount: rounded,
+          bdtAccountId: targetBdtAcc.id,
+          bdtAmount: Math.round(parsedBdt * 100) / 100,
+          description: description.trim() || `${fallbackDesc} (${fromAcc.name} → ${targetBdtAcc.name})`,
+          notes: notes.trim() || undefined,
+        });
+        resetFormFields(mode, currency, true);
+        return;
+      }
 
       onSaveStandard({
         type: mode,
@@ -1014,6 +1098,75 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
             required
           />
         </div>
+
+        {/* Optional SAR -> BDT Remittance Bridge */}
+        {showRemittanceBridge && (
+          <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 dark:border-emerald-900/70 dark:bg-emerald-950/30">
+            <label className="flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+              <input
+                type="checkbox"
+                checked={creditBdt}
+                onChange={(e) => setCreditBdt(e.target.checked)}
+                className="h-4 w-4 rounded accent-emerald-700"
+              />
+              <span>
+                {isBn
+                  ? 'বাংলাদেশের BDT ব্যাংকে অটো আয় হিসেবে যোগ করুন (রেটসহ)'
+                  : 'Also credit a Bangladesh BDT account (auto exchange rate)'}
+              </span>
+            </label>
+
+            {creditBdt && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="remit-bdt-account" className={labelClass}>
+                    {isBn ? 'BDT ব্যাংক / ওয়ালেট (বাংলাদেশ)' : 'BDT Account (Bangladesh)'}
+                  </label>
+                  <select
+                    id="remit-bdt-account"
+                    value={bdtAccountId}
+                    onChange={(e) => setBdtAccountId(e.target.value)}
+                    className={inputClass}
+                  >
+                    {bdtAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} (BDT)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="remit-bdt-amount" className={labelClass}>
+                    {isBn ? 'বাংলাদেশে প্রাপ্ত টাকা (BDT)' : 'Received Amount (BDT)'}
+                  </label>
+                  <input
+                    id="remit-bdt-amount"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    inputMode="decimal"
+                    placeholder={isBn ? 'যেমন: 32450' : 'e.g. 32450'}
+                    value={bdtAmount}
+                    onChange={(e) => setBdtAmount(e.target.value)}
+                    className={`${inputClass} font-mono font-semibold tabular-nums`}
+                  />
+                </div>
+
+                {computedExchangeRate !== null && (
+                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3.5 py-2.5 text-xs dark:bg-[#0D1612]">
+                    <span className="font-medium text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'এই রেমিট্যান্সের অটো রেট:' : 'Auto Exchange Rate:'}
+                    </span>
+                    <span className="font-mono text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                      1 SAR = {computedExchangeRate} BDT
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Description */}
         <div>

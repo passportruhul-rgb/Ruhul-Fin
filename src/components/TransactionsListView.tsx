@@ -91,7 +91,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
           const cat = tx.categoryId
             ? categories.find((c) => c.id === tx.categoryId)?.name ?? ''
             : '';
-          const haystack = `${tx.description} ${tx.notes ?? ''} ${acc} ${toAcc} ${cat} ${tx.date}`.toLowerCase();
+          const haystack = `${tx.description} ${tx.notes ?? ''} ${acc} ${toAcc} ${cat} ${tx.date} ${tx.amount} ${tx.currency}`.toLowerCase();
           if (!haystack.includes(q)) return false;
         }
         return true;

@@ -4,6 +4,7 @@ import {
   ChevronUp,
   Info,
   Plus,
+  Search,
   Trash2,
 } from 'lucide-react';
 import {
@@ -55,6 +56,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   const summaryRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [expandedId, setExpandedId] = useState<string | null>(investments[0]?.id ?? null);
+  const [search, setSearch] = useState('');
 
   const accountNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -90,6 +92,19 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     }
     return out;
   }, [investments]);
+
+  const visibleInvestments = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return investments;
+    return investments.filter((inv) => {
+      const originAcc = inv.accountId ? accountNameById.get(inv.accountId) ?? '' : '';
+      const entryText = inv.entries
+        .map((e) => `${e.type} ${e.notes ?? ''} ${e.amount} ${e.date} ${e.accountId ? accountNameById.get(e.accountId) ?? '' : ''}`)
+        .join(' ');
+      const haystack = `${inv.name} ${inv.organization} ${inv.category} ${inv.notes ?? ''} ${inv.currency} ${inv.date} ${inv.principalAmount} ${originAcc} ${entryText}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [investments, search, accountNameById]);
 
   return (
     <div ref={pageRef} className="animate-rf-in space-y-5 pb-8">
@@ -213,22 +228,40 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         </div>
       </div>
 
+      {/* Search bar */}
+      <div data-export-ignore="true" className="relative">
+        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder={
+            isBn
+              ? 'নাম, প্রতিষ্ঠান, ধরন, নোট বা টাকা দিয়ে বিনিয়োগ খুঁজুন...'
+              : 'Search investment by name, partner, category, notes, amount...'
+          }
+          className="min-h-[42px] w-full rounded-xl border border-neutral-200 bg-white pl-10 pr-4 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-100"
+        />
+      </div>
+
       {/* List */}
-      {investments.length === 0 ? (
+      {visibleInvestments.length === 0 ? (
         <div className="rounded-2xl border border-neutral-200 bg-white p-10 text-center text-sm text-neutral-500 dark:border-neutral-800 dark:bg-[#121D18] dark:text-neutral-400">
-          <p>{t.investments.noInvestments}</p>
-          <button
-            data-export-ignore="true"
-            type="button"
-            onClick={() => onOpenUnifiedAdd('inv_principal')}
-            className="mt-4 min-h-[42px] rounded-xl bg-emerald-700 px-5 text-xs font-semibold text-white hover:bg-emerald-800"
-          >
-            {isBn ? 'লেনদেন ফর্ম থেকে বিনিয়োগ যোগ করুন' : 'Add Investment in Unified Form'}
-          </button>
+          <p>{search.trim() ? t.transactions.noMatches : t.investments.noInvestments}</p>
+          {!search.trim() && (
+            <button
+              data-export-ignore="true"
+              type="button"
+              onClick={() => onOpenUnifiedAdd('inv_principal')}
+              className="mt-4 min-h-[42px] rounded-xl bg-emerald-700 px-5 text-xs font-semibold text-white hover:bg-emerald-800"
+            >
+              {isBn ? 'লেনদেন ফর্ম থেকে বিনিয়োগ যোগ করুন' : 'Add Investment in Unified Form'}
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
-          {investments.map((inv) => {
+          {visibleInvestments.map((inv) => {
             const m = computeInvestmentMetrics(inv);
             const isExpanded = expandedId === inv.id;
             const originAcc = inv.accountId ? accountNameById.get(inv.accountId) : undefined;

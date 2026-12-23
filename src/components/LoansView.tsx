@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Clock,
   Plus,
+  Search,
   Trash2,
 } from 'lucide-react';
 import {
@@ -59,6 +60,7 @@ export const LoansView: React.FC<LoansViewProps> = ({
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [expandedId, setExpandedId] = useState<string | null>(loans[0]?.id ?? null);
   const [filterDir, setFilterDir] = useState<'all' | LoanDirection>('all');
+  const [search, setSearch] = useState('');
 
   const accountNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -80,10 +82,19 @@ export const LoansView: React.FC<LoansViewProps> = ({
     return out;
   }, [loans]);
 
-  const visibleLoans = useMemo(
-    () => loans.filter((l) => filterDir === 'all' || l.direction === filterDir),
-    [loans, filterDir]
-  );
+  const visibleLoans = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return loans.filter((l) => {
+      if (filterDir !== 'all' && l.direction !== filterDir) return false;
+      if (!q) return true;
+      const originAcc = l.accountId ? accountNameById.get(l.accountId) ?? '' : '';
+      const repText = l.repayments
+        .map((r) => `${r.notes ?? ''} ${r.amount} ${r.date} ${r.accountId ? accountNameById.get(r.accountId) ?? '' : ''}`)
+        .join(' ');
+      const haystack = `${l.counterparty} ${l.notes ?? ''} ${l.currency} ${l.direction} ${l.date} ${l.dueDate ?? ''} ${l.amount} ${originAcc} ${repText}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [loans, filterDir, search, accountNameById]);
 
   // Pull linked transactions for each loan so user sees full automatic details
   const linkedTxsByLoan = useMemo(() => {
@@ -180,32 +191,49 @@ export const LoansView: React.FC<LoansViewProps> = ({
         </div>
       </div>
 
-      {/* Filter tabs + quick mode links */}
-      <div data-export-ignore="true" className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex w-fit items-center gap-1 rounded-xl bg-neutral-200/70 p-1 dark:bg-neutral-800/80">
-          {(['all', 'given', 'taken'] as const).map((d) => (
-            <button
-              key={d}
-              type="button"
-              onClick={() => setFilterDir(d)}
-              className={`min-h-[36px] rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                filterDir === d
-                  ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
-                  : 'text-neutral-600 dark:text-neutral-300'
-              }`}
-            >
-              {d === 'all' ? t.transactions.all : d === 'given' ? t.loans.given : t.loans.taken}
-            </button>
-          ))}
+      {/* Search + Filter tabs + quick mode links */}
+      <div data-export-ignore="true" className="space-y-2.5">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={
+              isBn
+                ? 'নাম, নোট, একাউন্ট, তারিখ বা টাকা দিয়ে লোন খুঁজুন...'
+                : 'Search loan by person, notes, account, date, amount...'
+            }
+            className="min-h-[42px] w-full rounded-xl border border-neutral-200 bg-white pl-10 pr-4 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-100"
+          />
         </div>
 
-        <button
-          type="button"
-          onClick={() => onOpenUnifiedAdd('loan_taken')}
-          className="min-h-[36px] rounded-xl border border-amber-200 bg-amber-50 px-3 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300 whitespace-nowrap"
-        >
-          {isBn ? '+ লোন নেয়া যোগ' : '+ Add Borrowed Loan'}
-        </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex w-fit items-center gap-1 rounded-xl bg-neutral-200/70 p-1 dark:bg-neutral-800/80">
+            {(['all', 'given', 'taken'] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setFilterDir(d)}
+                className={`min-h-[36px] rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  filterDir === d
+                    ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
+                    : 'text-neutral-600 dark:text-neutral-300'
+                }`}
+              >
+                {d === 'all' ? t.transactions.all : d === 'given' ? t.loans.given : t.loans.taken}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onOpenUnifiedAdd('loan_taken')}
+            className="min-h-[36px] rounded-xl border border-amber-200 bg-amber-50 px-3 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300 whitespace-nowrap"
+          >
+            {isBn ? '+ লোন নেয়া যোগ' : '+ Add Borrowed Loan'}
+          </button>
+        </div>
       </div>
 
       {/* Loans list */}

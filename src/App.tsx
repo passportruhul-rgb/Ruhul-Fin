@@ -29,16 +29,21 @@ import {
   UnifiedEntryMode,
 } from './types/finance';
 import {
+  AutoBackupInterval,
   BackupExportResult,
   exportBackupFile,
   exportDatabaseToJson,
   generateId,
+  getAutoBackupInterval,
   getLastBackupAt,
   getStorageMode,
+  isAutoBackupDue,
   loadOfflineDatabase,
   parseAndValidateBackup,
+  saveAutoBackupRewrite,
   saveDatabase,
   saveOfflineDatabase,
+  setAutoBackupInterval,
   setLastBackupAt,
   setStorageMode,
   shareBackupFile,
@@ -72,7 +77,11 @@ import { translations } from './i18n/translations';
 import { AuthScreen } from './components/AuthScreen';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { DashboardView } from './components/DashboardView';
-import { TransactionFormView, UnifiedEntrySubmitPayload } from './components/TransactionFormView';
+import {
+  RemittanceBridgePayload,
+  TransactionFormView,
+  UnifiedEntrySubmitPayload,
+} from './components/TransactionFormView';
 import { TransactionsListView } from './components/TransactionsListView';
 import { LoansView } from './components/LoansView';
 import { InvestmentsView } from './components/InvestmentsView';
@@ -98,6 +107,10 @@ export default function App() {
   const [cloudLoading, setCloudLoading] = useState(false);
   const [lastBackupAt, setLastBackupAtState] = useState<string | null>(() => getLastBackupAt());
   const [lastBackupExport, setLastBackupExport] = useState<BackupExportResult | null>(null);
+  const [autoBackupInterval, setAutoBackupIntervalState] = useState<AutoBackupInterval>(() =>
+    getAutoBackupInterval()
+  );
+  const autoBackupCheckedRef = useRef(false);
 
   const [db, setDb] = useState<FinanceDatabase>(() =>
     getStorageMode() === 'offline' ? loadOfflineDatabase('light', 'en') : createEmptyDatabase('light')
@@ -191,6 +204,35 @@ export default function App() {
       root.classList.remove('dark');
     }
   }, [db.settings.theme]);
+
+  // Optional scheduled auto-backup rewrite (single fixed file, no surprise popup)
+  useEffect(() => {
+    if (autoBackupInterval === 'off') return;
+    if (storageMode === 'cloud' && (!authReady || !user || cloudLoading)) return;
+    if (autoBackupCheckedRef.current) return;
+    if (!isAutoBackupDue(autoBackupInterval, lastBackupAt)) return;
+
+    autoBackupCheckedRef.current = true;
+    void (async () => {
+      try {
+        const json = exportDatabaseToJson(db);
+        const result = await saveAutoBackupRewrite(json);
+        const now = new Date().toISOString();
+        setLastBackupAt(now);
+        setLastBackupAtState(now);
+        setLastBackupExport(result);
+        notify(
+          db.settings.language === 'bn'
+            ? `অটো ব্যাকাপ আপডেট হয়েছে: ${result.filename}`
+            : `Auto-backup updated: ${result.filename}`,
+          'info'
+        );
+      } catch {
+        // Ignore background auto-backup write failures silently
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoBackupInterval, storageMode, authReady, user, cloudLoading]);
 
   const notify = (message: string, tone: ToastNotice['tone'] = 'success') => {
     const id = generateId('toast');
@@ -354,6 +396,79 @@ export default function App() {
       if (syncUser) void saveTransactionToCloud(syncUser.uid, next);
       notify(t.messages.txSaved, 'success');
     }
+  };
+
+  // Linked SAR -> BDT Remittance Pair (independent currencies, per-transaction rate)
+  const handleSaveRemittancePair = (payload: RemittanceBridgePayload) => {
+    if (!canOperate) return;
+    if (payload.sarAmount <= 0 || payload.bdtAmount <= 0) return;
+
+    const now = new Date().toISOString();
+    const rate = Math.round((payload.bdtAmount / payload.sarAmount) * 10000) / 10000;
+    const sarTxId = generateId('tx');
+    const bdtTxId = generateId('tx');
+
+    const sarAcc = db.accounts.find((a) => a.id === payload.sarAccountId);
+    const bdtAcc = db.accounts.find((a) => a.id === payload.bdtAccountId);
+    const bdtIncomeCatId =
+      db.categories.find(
+        (c) => c.type === 'income' && /remit|রেমিট|hundi|হুন্ডি/i.test(c.name)
+      )?.id ?? db.categories.find((c) => c.type === 'income')?.id;
+
+    const baseDesc =
+      payload.description.trim() ||
+      (sarAcc ? `Remittance from ${sarAcc.name}` : 'Remittance');
+
+    const sarTx: Transaction = {
+      id: sarTxId,
+      type: 'expense',
+      date: payload.date,
+      currency: 'SAR',
+      accountId: payload.sarAccountId,
+      categoryId: payload.sarCategoryId,
+      amount: payload.sarAmount,
+      description: baseDesc,
+      notes: payload.notes,
+      exchangeRate: rate,
+      linkedPairTxId: bdtTxId,
+      counterpartCurrency: 'BDT',
+      counterpartAmount: payload.bdtAmount,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const bdtTx: Transaction = {
+      id: bdtTxId,
+      type: 'income',
+      date: payload.date,
+      currency: 'BDT',
+      accountId: payload.bdtAccountId,
+      categoryId: bdtIncomeCatId,
+      amount: payload.bdtAmount,
+      description: baseDesc,
+      notes: payload.notes,
+      exchangeRate: rate,
+      linkedPairTxId: sarTxId,
+      counterpartCurrency: 'SAR',
+      counterpartAmount: payload.sarAmount,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    setDb((prev) => ({
+      ...prev,
+      transactions: [bdtTx, sarTx, ...prev.transactions],
+    }));
+    if (syncUser) {
+      void saveTransactionToCloud(syncUser.uid, sarTx);
+      void saveTransactionToCloud(syncUser.uid, bdtTx);
+    }
+    notify(
+      db.settings.language === 'bn'
+        ? `${formatMoney(payload.sarAmount, 'SAR', db.settings.currencyDisplay)} → ${formatMoney(payload.bdtAmount, 'BDT', db.settings.currencyDisplay)} (${bdtAcc?.name ?? 'BDT'}) · রেট: ${rate}`
+        : `Saved! ${formatMoney(payload.sarAmount, 'SAR', db.settings.currencyDisplay)} → ${formatMoney(payload.bdtAmount, 'BDT', db.settings.currencyDisplay)} (${bdtAcc?.name ?? 'BDT'}) · Rate: ${rate}`,
+      'success'
+    );
   };
 
   // Unified Single-Entry Auto-Sync Handler (Loans & Investments)
@@ -636,9 +751,21 @@ export default function App() {
 
   const handleDeleteTransaction = (tx: Transaction) => {
     if (!canOperate) return;
+    const pairedTx = tx.linkedPairTxId
+      ? db.transactions.find((item) => item.id === tx.linkedPairTxId)
+      : undefined;
+    const deleteIds = new Set<string>([tx.id]);
+    if (pairedTx) deleteIds.add(pairedTx.id);
+
+    const confirmDescription = pairedTx
+      ? db.settings.language === 'bn'
+        ? `"${tx.description}" (${formatMoney(tx.amount, tx.currency, db.settings.currencyDisplay)}) এবং এর সাথে যুক্ত রেমিট্যান্স লেনদেন (${formatMoney(pairedTx.amount, pairedTx.currency, db.settings.currencyDisplay)}) একসাথে মুছে ফেলা হবে।`
+        : `Delete "${tx.description}" (${formatMoney(tx.amount, tx.currency, db.settings.currencyDisplay)}) and its linked remittance entry (${formatMoney(pairedTx.amount, pairedTx.currency, db.settings.currencyDisplay)})? Both account balances will recalculate automatically.`
+      : `Delete "${tx.description}" (${formatMoney(tx.amount, tx.currency, db.settings.currencyDisplay)})? Account balances and linked Loan/Investment totals will recalculate automatically.`;
+
     setPendingConfirm({
       title: t.actions.delete,
-      description: `Delete "${tx.description}" (${formatMoney(tx.amount, tx.currency, db.settings.currencyDisplay)})? Account balances and linked Loan/Investment totals will recalculate automatically.`,
+      description: confirmDescription,
       confirmLabel: t.actions.delete,
       destructive: true,
       onConfirm: () => {
@@ -705,13 +832,15 @@ export default function App() {
 
         setDb((prev) => ({
           ...prev,
-          transactions: prev.transactions.filter((item) => item.id !== tx.id),
+          transactions: prev.transactions.filter((item) => !deleteIds.has(item.id)),
           loans: updatedLoans,
           investments: updatedInvestments,
         }));
-        if (editingTx?.id === tx.id) setEditingTx(null);
+        if (editingTx && deleteIds.has(editingTx.id)) setEditingTx(null);
         if (syncUser) {
-          void deleteTransactionFromCloud(syncUser.uid, tx.id);
+          for (const id of deleteIds) {
+            void deleteTransactionFromCloud(syncUser.uid, id);
+          }
           if (cloudLoanToDelete) void deleteLoanFromCloud(syncUser.uid, cloudLoanToDelete);
           else if (cloudLoanToSave) void saveLoanToCloud(syncUser.uid, cloudLoanToSave);
           if (cloudInvToDelete) void deleteInvestmentFromCloud(syncUser.uid, cloudInvToDelete);
@@ -950,6 +1079,41 @@ export default function App() {
         err instanceof Error ? err.message : 'Failed to create backup file.',
         'error'
       );
+    }
+  };
+
+  const handleChangeAutoBackupInterval = (interval: AutoBackupInterval) => {
+    setAutoBackupInterval(interval);
+    setAutoBackupIntervalState(interval);
+    autoBackupCheckedRef.current = false;
+    notify(
+      db.settings.language === 'bn'
+        ? interval === 'off'
+          ? 'অটো ব্যাকাপ বন্ধ করা হয়েছে।'
+          : 'অটো ব্যাকাপ সিডিউল আপডেট হয়েছে।'
+        : interval === 'off'
+          ? 'Auto-backup disabled.'
+          : 'Auto-backup schedule saved.',
+      'success'
+    );
+  };
+
+  const handleRunAutoBackupNow = async () => {
+    try {
+      const json = exportDatabaseToJson(db);
+      const result = await saveAutoBackupRewrite(json);
+      const now = new Date().toISOString();
+      setLastBackupAt(now);
+      setLastBackupAtState(now);
+      setLastBackupExport(result);
+      notify(
+        db.settings.language === 'bn'
+          ? `অটো ব্যাকাপ ফাইল আপডেট হয়েছে: ${result.location}`
+          : `Auto-backup updated: ${result.location}`,
+        'success'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Auto-backup failed.', 'error');
     }
   };
 
@@ -1326,6 +1490,8 @@ export default function App() {
                 accounts={db.accounts}
                 categories={db.categories}
                 transactions={db.transactions}
+                loans={db.loans}
+                investments={db.investments}
                 currencyDisplay={db.settings.currencyDisplay}
                 language={db.settings.language}
                 isDark={db.settings.theme === 'dark'}
@@ -1352,6 +1518,7 @@ export default function App() {
                 t={t}
                 onSaveStandard={handleSaveTransaction}
                 onSaveUnified={handleSaveUnifiedEntry}
+                onSaveRemittancePair={handleSaveRemittancePair}
                 onCancelEdit={() => {
                   setEditingTx(null);
                   navigateTo('transactions');
@@ -1441,6 +1608,9 @@ export default function App() {
                 onRequestResetSample={handleRequestResetSample}
                 onRequestClearAll={handleRequestClearAll}
                 storageMode={storageMode}
+                autoBackupInterval={autoBackupInterval}
+                onChangeAutoBackupInterval={handleChangeAutoBackupInterval}
+                onRunAutoBackupNow={handleRunAutoBackupNow}
                 lastBackupAt={lastBackupAt}
                 lastBackupLocation={lastBackupExport?.location ?? null}
                 onSwitchToCloud={handleSwitchToCloud}

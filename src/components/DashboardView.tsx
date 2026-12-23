@@ -7,6 +7,9 @@ import {
   ChevronRight,
   HandCoins,
   Landmark,
+  Search,
+  Send,
+  ShoppingBag,
   TrendingUp,
   Wallet,
   X,
@@ -15,7 +18,9 @@ import {
   Account,
   Category,
   CurrencyDisplay,
+  Investment,
   Language,
+  Loan,
   NavTab,
   Transaction,
   UnifiedEntryMode,
@@ -24,9 +29,12 @@ import { Translations } from '../i18n/translations';
 import {
   computeAllAccountBalances,
   computeCurrencySummary,
+  computeInvestmentMetrics,
+  computeLoanMetrics,
   formatMoney,
   formatMonthLabel,
   getCurrentMonthKey,
+  isTxCountedAsExpense,
 } from '../utils/finance';
 import { TransactionRow } from './TransactionRow';
 import { ExportMediaButtons } from './ExportMediaButtons';
@@ -36,6 +44,8 @@ interface DashboardViewProps {
   accounts: Account[];
   categories: Category[];
   transactions: Transaction[];
+  loans: Loan[];
+  investments: Investment[];
   currencyDisplay: CurrencyDisplay;
   language: Language;
   isDark: boolean;
@@ -51,6 +61,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   accounts,
   categories,
   transactions,
+  loans,
+  investments,
   currencyDisplay,
   language,
   isDark,
@@ -66,6 +78,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const recentRef = useRef<HTMLElement | null>(null);
   const accountModalExportRef = useRef<HTMLDivElement | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+  const [recentSearch, setRecentSearch] = useState('');
   const currentMonth = getCurrentMonthKey();
   const [periodMode, setPeriodMode] = useState<'all' | 'this_month' | 'month' | 'year'>('all');
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonth);
@@ -135,13 +148,91 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [accounts]
   );
 
-  const recentTransactions = useMemo(
-    () =>
-      [...transactions]
-        .sort((a, b) => (a.date === b.date ? b.createdAt.localeCompare(a.createdAt) : b.date.localeCompare(a.date)))
-        .slice(0, 7),
-    [transactions]
-  );
+  const recentTransactions = useMemo(() => {
+    const q = recentSearch.trim().toLowerCase();
+    const sorted = [...transactions].sort((a, b) =>
+      a.date === b.date ? b.createdAt.localeCompare(a.createdAt) : b.date.localeCompare(a.date)
+    );
+    if (!q) return sorted.slice(0, 7);
+    return sorted
+      .filter((tx) => {
+        const acc = accounts.find((a) => a.id === tx.accountId)?.name ?? '';
+        const toAcc = tx.toAccountId ? accounts.find((a) => a.id === tx.toAccountId)?.name ?? '' : '';
+        const cat = tx.categoryId ? categories.find((c) => c.id === tx.categoryId)?.name ?? '' : '';
+        const haystack = `${tx.description} ${tx.notes ?? ''} ${acc} ${toAcc} ${cat} ${tx.date} ${tx.amount} ${tx.currency}`.toLowerCase();
+        return haystack.includes(q);
+      })
+      .slice(0, 20);
+  }, [transactions, recentSearch, accounts, categories]);
+
+  // Compact overview metrics (strictly separating SAR & BDT)
+  const overviewMetrics = useMemo(() => {
+    const investPrincipal = { SAR: 0, BDT: 0 };
+    const investReceivable = { SAR: 0, BDT: 0 };
+    const investNetPL = { SAR: 0, BDT: 0 };
+    for (const inv of investments) {
+      const m = computeInvestmentMetrics(inv);
+      investPrincipal[inv.currency] += inv.principalAmount;
+      investReceivable[inv.currency] += m.remainingReceivable;
+      investNetPL[inv.currency] += m.netProfit;
+    }
+
+    const loanTakenDue = { SAR: 0, BDT: 0 };
+    const loanTakenTotal = { SAR: 0, BDT: 0 };
+    const loanGivenDue = { SAR: 0, BDT: 0 };
+    const loanGivenTotal = { SAR: 0, BDT: 0 };
+    for (const loan of loans) {
+      const m = computeLoanMetrics(loan);
+      if (loan.direction === 'taken') {
+        loanTakenDue[loan.currency] += m.remaining;
+        loanTakenTotal[loan.currency] += loan.amount;
+      } else {
+        loanGivenDue[loan.currency] += m.remaining;
+        loanGivenTotal[loan.currency] += loan.amount;
+      }
+    }
+
+    // SAR remittance (SAB, Barq, or any remittance-tagged expense) vs local SAR expenses
+    let sabRemit = 0;
+    let barqRemit = 0;
+    let otherRemit = 0;
+    let localSarExpense = 0;
+    const catMap = new Map(categories.map((c) => [c.id, c.name]));
+    const accMap = new Map(accounts.map((a) => [a.id, a.name]));
+
+    for (const tx of transactions) {
+      if (tx.currency !== 'SAR') continue;
+      if (periodPrefix && !tx.date.startsWith(periodPrefix)) continue;
+      if (!isTxCountedAsExpense(tx)) continue;
+
+      const catName = tx.categoryId ? catMap.get(tx.categoryId) ?? '' : '';
+      const text = `${catName} ${tx.description} ${tx.notes ?? ''}`.toLowerCase();
+      const isRemittance = /remit|রেমিট|hundi|হুন্ডি|দেশে পাঠ|bd send|sent to bd|send home/.test(text);
+
+      if (isRemittance) {
+        const accName = (accMap.get(tx.accountId) ?? '').toLowerCase();
+        if (/\bsab\b|সাব/.test(accName)) sabRemit += tx.amount;
+        else if (/barq|বার্ক/.test(accName)) barqRemit += tx.amount;
+        else otherRemit += tx.amount;
+      } else {
+        localSarExpense += tx.amount;
+      }
+    }
+
+    return {
+      investPrincipal,
+      investReceivable,
+      investNetPL,
+      loanTakenDue,
+      loanTakenTotal,
+      loanGivenDue,
+      loanGivenTotal,
+      sabRemit,
+      barqRemit,
+      totalRemit: sabRemit + barqRemit + otherRemit,
+      localSarExpense,
+    };
+  }, [investments, loans, transactions, categories, accounts, periodPrefix]);
 
   const selectedAccount = selectedAccountId
     ? accounts.find((a) => a.id === selectedAccountId) ?? null
@@ -337,6 +428,144 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </p>
           )}
         </div>
+      </section>
+
+      {/* Compact Square Summary Grid (Invest, Loans, Remittance SAB/Barq, Local SAR Expense) */}
+      <section
+        aria-label={language === 'bn' ? 'সংক্ষিপ্ত সারসংক্ষেপ' : 'Key Metrics Summary'}
+        className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6"
+      >
+        {/* Total Invested */}
+        <button
+          type="button"
+          onClick={() => onNavigate('investments')}
+          className="flex flex-col items-start justify-between rounded-2xl border border-neutral-200 bg-white p-3.5 text-left transition-colors hover:border-emerald-300 dark:border-neutral-800 dark:bg-[#121D18] dark:hover:border-emerald-800"
+        >
+          <div className="flex w-full items-center justify-between gap-1">
+            <span className="text-[11px] font-semibold leading-tight text-neutral-500 dark:text-neutral-400">
+              {language === 'bn' ? 'মোট বিনিয়োগ' : 'Total Invest'}
+            </span>
+            <TrendingUp className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+          </div>
+          <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
+            <p className="break-words text-xs font-bold leading-snug text-neutral-900 dark:text-neutral-50">
+              {formatMoney(overviewMetrics.investPrincipal.SAR, 'SAR', currencyDisplay)}
+            </p>
+            <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
+              {formatMoney(overviewMetrics.investPrincipal.BDT, 'BDT', currencyDisplay)}
+            </p>
+          </div>
+        </button>
+
+        {/* Investment Receivable / Net P/L */}
+        <button
+          type="button"
+          onClick={() => onNavigate('investments')}
+          className="flex flex-col items-start justify-between rounded-2xl border border-neutral-200 bg-white p-3.5 text-left transition-colors hover:border-emerald-300 dark:border-neutral-800 dark:bg-[#121D18] dark:hover:border-emerald-800"
+        >
+          <div className="flex w-full items-center justify-between gap-1">
+            <span className="text-[11px] font-semibold leading-tight text-neutral-500 dark:text-neutral-400">
+              {language === 'bn' ? 'বিনিয়োগ বকেয়া' : 'Invest Due'}
+            </span>
+            <Wallet className="h-3.5 w-3.5 shrink-0 text-sky-700 dark:text-sky-400" />
+          </div>
+          <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
+            <p className="break-words text-xs font-bold leading-snug text-neutral-900 dark:text-neutral-50">
+              {formatMoney(overviewMetrics.investReceivable.SAR, 'SAR', currencyDisplay)}
+            </p>
+            <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
+              {formatMoney(overviewMetrics.investReceivable.BDT, 'BDT', currencyDisplay)}
+            </p>
+          </div>
+        </button>
+
+        {/* Total Loans Taken (Payable) */}
+        <button
+          type="button"
+          onClick={() => onNavigate('loans')}
+          className="flex flex-col items-start justify-between rounded-2xl border border-neutral-200 bg-white p-3.5 text-left transition-colors hover:border-amber-300 dark:border-neutral-800 dark:bg-[#121D18] dark:hover:border-amber-800"
+        >
+          <div className="flex w-full items-center justify-between gap-1">
+            <span className="text-[11px] font-semibold leading-tight text-neutral-500 dark:text-neutral-400">
+              {language === 'bn' ? 'মোট নেওয়া লোন' : 'Loans Taken'}
+            </span>
+            <HandCoins className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
+          </div>
+          <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
+            <p className="break-words text-xs font-bold leading-snug text-amber-700 dark:text-amber-400">
+              {formatMoney(overviewMetrics.loanTakenDue.SAR, 'SAR', currencyDisplay)}
+            </p>
+            <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
+              {formatMoney(overviewMetrics.loanTakenDue.BDT, 'BDT', currencyDisplay)}
+            </p>
+          </div>
+        </button>
+
+        {/* Total Loans Given (Receivable) */}
+        <button
+          type="button"
+          onClick={() => onNavigate('loans')}
+          className="flex flex-col items-start justify-between rounded-2xl border border-neutral-200 bg-white p-3.5 text-left transition-colors hover:border-emerald-300 dark:border-neutral-800 dark:bg-[#121D18] dark:hover:border-emerald-800"
+        >
+          <div className="flex w-full items-center justify-between gap-1">
+            <span className="text-[11px] font-semibold leading-tight text-neutral-500 dark:text-neutral-400">
+              {language === 'bn' ? 'মোট দেওয়া লোন' : 'Loans Given'}
+            </span>
+            <HandCoins className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+          </div>
+          <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
+            <p className="break-words text-xs font-bold leading-snug text-emerald-700 dark:text-emerald-400">
+              {formatMoney(overviewMetrics.loanGivenDue.SAR, 'SAR', currencyDisplay)}
+            </p>
+            <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
+              {formatMoney(overviewMetrics.loanGivenDue.BDT, 'BDT', currencyDisplay)}
+            </p>
+          </div>
+        </button>
+
+        {/* Remittance (SAB & Barq) */}
+        <button
+          type="button"
+          onClick={() => onNavigate('transactions')}
+          className="flex flex-col items-start justify-between rounded-2xl border border-neutral-200 bg-white p-3.5 text-left transition-colors hover:border-sky-300 dark:border-neutral-800 dark:bg-[#121D18] dark:hover:border-sky-800"
+        >
+          <div className="flex w-full items-center justify-between gap-1">
+            <span className="text-[11px] font-semibold leading-tight text-neutral-500 dark:text-neutral-400">
+              {language === 'bn' ? 'রেমিট্যান্স (SAR)' : 'Remittance'}
+            </span>
+            <Send className="h-3.5 w-3.5 shrink-0 text-sky-700 dark:text-sky-400" />
+          </div>
+          <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
+            <p className="break-words text-xs font-bold leading-snug text-sky-700 dark:text-sky-400">
+              {formatMoney(overviewMetrics.totalRemit, 'SAR', currencyDisplay)}
+            </p>
+            <p className="break-words text-[10px] leading-snug text-neutral-500 dark:text-neutral-400">
+              SAB {Math.round(overviewMetrics.sabRemit)} · Barq {Math.round(overviewMetrics.barqRemit)}
+            </p>
+          </div>
+        </button>
+
+        {/* Local Expense (SAR) */}
+        <button
+          type="button"
+          onClick={() => onNavigate('transactions')}
+          className="flex flex-col items-start justify-between rounded-2xl border border-neutral-200 bg-white p-3.5 text-left transition-colors hover:border-neutral-300 dark:border-neutral-800 dark:bg-[#121D18] dark:hover:border-neutral-700"
+        >
+          <div className="flex w-full items-center justify-between gap-1">
+            <span className="text-[11px] font-semibold leading-tight text-neutral-500 dark:text-neutral-400">
+              {language === 'bn' ? 'লোকাল খরচ (SAR)' : 'Local Expense'}
+            </span>
+            <ShoppingBag className="h-3.5 w-3.5 shrink-0 text-neutral-600 dark:text-neutral-300" />
+          </div>
+          <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
+            <p className="break-words text-xs font-bold leading-snug text-neutral-900 dark:text-neutral-50">
+              {formatMoney(overviewMetrics.localSarExpense, 'SAR', currencyDisplay)}
+            </p>
+            <p className="break-words text-[10px] leading-snug text-neutral-500 dark:text-neutral-400">
+              {periodLabel}
+            </p>
+          </div>
+        </button>
       </section>
 
       {/* Quick Actions */}
@@ -539,18 +768,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
+          <div data-export-ignore="true" className="relative mb-2 mt-2">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-400" />
+            <input
+              type="search"
+              value={recentSearch}
+              onChange={(e) => setRecentSearch(e.target.value)}
+              placeholder={
+                language === 'bn'
+                  ? 'আয়, ব্যয়, একাউন্ট বা টাকা খুঁজুন...'
+                  : 'Search income, expense, account, amount...'
+              }
+              className="min-h-[38px] w-full rounded-xl border border-neutral-200 bg-neutral-50 pl-9 pr-3 text-xs text-neutral-900 outline-none focus:border-emerald-600 focus:bg-white dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+            />
+          </div>
+
           {recentTransactions.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-12 text-center">
               <p className="text-sm text-neutral-500 dark:text-neutral-400">
-                {t.dashboard.noTransactions}
+                {recentSearch.trim()
+                  ? t.transactions.noMatches
+                  : t.dashboard.noTransactions}
               </p>
-              <button
-                type="button"
-                onClick={() => onQuickAdd('income')}
-                className="mt-4 min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500"
-              >
-                {t.dashboard.logFirst}
-              </button>
+              {!recentSearch.trim() && (
+                <button
+                  type="button"
+                  onClick={() => onQuickAdd('income')}
+                  className="mt-4 min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                >
+                  {t.dashboard.logFirst}
+                </button>
+              )}
             </div>
           ) : (
             <div>
