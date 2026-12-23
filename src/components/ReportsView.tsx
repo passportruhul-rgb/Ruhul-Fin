@@ -1,10 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  Area,
-  AreaChart,
   Bar,
   BarChart,
-  CartesianGrid,
   Cell,
   ResponsiveContainer,
   Tooltip,
@@ -22,14 +19,12 @@ import {
 import { Translations } from '../i18n/translations';
 import {
   computeAllAccountBalances,
-  formatCompactMoney,
+  computeCurrencyBreakdown,
+  CurrencyBreakdown,
   formatMoney,
-  formatMonthLabel,
   getCurrentMonthKey,
-  getLastNMonthKeys,
   getTodayIso,
   isTxCountedAsExpense,
-  isTxCountedAsIncome,
 } from '../utils/finance';
 import { ExportMediaButtons } from './ExportMediaButtons';
 import { getActiveCurrencies, getCurrencyName } from '../utils/currencies';
@@ -59,6 +54,208 @@ const CATEGORY_COLORS = [
   '#475569',
 ];
 
+interface Pie3DSlice {
+  key: string;
+  label: string;
+  value: number;
+  pct: number;
+  color: string;
+  sideColor: string;
+}
+
+function normalizeAngle(rad: number): number {
+  const twoPi = Math.PI * 2;
+  return ((rad % twoPi) + twoPi) % twoPi;
+}
+
+function buildFrontSideSegments(start: number, end: number): Array<[number, number]> {
+  const twoPi = Math.PI * 2;
+  const span = end - start;
+  if (span >= twoPi - 0.0001) return [[0, Math.PI]];
+  const s = normalizeAngle(start);
+  const e = s + span;
+  const segs: Array<[number, number]> = [];
+  const candidates: Array<[number, number]> =
+    e <= twoPi
+      ? [[s, e]]
+      : [
+          [s, twoPi],
+          [0, e - twoPi],
+        ];
+  for (const [a, b] of candidates) {
+    const lo = Math.max(a, 0);
+    const hi = Math.min(b, Math.PI);
+    if (hi - lo > 0.005) segs.push([lo, hi]);
+  }
+  return segs;
+}
+
+function BdtPie3DChart({
+  slices,
+  total,
+  currencyDisplay,
+  isDark,
+  language,
+}: {
+  slices: Pie3DSlice[];
+  total: number;
+  currencyDisplay: CurrencyDisplay;
+  isDark: boolean;
+  language: Language;
+}) {
+  const cx = 160;
+  const cy = 104;
+  const rx = 114;
+  const ry = 60;
+  const depth = 26;
+
+  const activeSlices = slices.filter((s) => s.value > 0);
+
+  let cursor = -Math.PI / 2;
+  const computed = activeSlices.map((slice) => {
+    const angleSpan = (slice.value / total) * Math.PI * 2;
+    const start = cursor;
+    const end = cursor + angleSpan;
+    cursor = end;
+    const mid = (start + end) / 2;
+    return { ...slice, start, end, mid };
+  });
+
+  const point = (angle: number, dy = 0) => ({
+    x: cx + rx * Math.cos(angle),
+    y: cy + ry * Math.sin(angle) + dy,
+  });
+
+  const topSlicePath = (start: number, end: number) => {
+    if (end - start >= Math.PI * 2 - 0.0001) {
+      return `M ${cx - rx} ${cy} A ${rx} ${ry} 0 1 0 ${cx + rx} ${cy} A ${rx} ${ry} 0 1 0 ${cx - rx} ${cy} Z`;
+    }
+    const p1 = point(start);
+    const p2 = point(end);
+    const largeArc = end - start > Math.PI ? 1 : 0;
+    return `M ${cx} ${cy} L ${p1.x.toFixed(2)} ${p1.y.toFixed(2)} A ${rx} ${ry} 0 ${largeArc} 1 ${p2.x.toFixed(2)} ${p2.y.toFixed(2)} Z`;
+  };
+
+  const sideWallPath = (a: number, b: number) => {
+    const t1 = point(a, 0);
+    const t2 = point(b, 0);
+    const b2 = point(b, depth);
+    const b1 = point(a, depth);
+    const largeArc = b - a > Math.PI ? 1 : 0;
+    return [
+      `M ${t1.x.toFixed(2)} ${t1.y.toFixed(2)}`,
+      `A ${rx} ${ry} 0 ${largeArc} 1 ${t2.x.toFixed(2)} ${t2.y.toFixed(2)}`,
+      `L ${b2.x.toFixed(2)} ${b2.y.toFixed(2)}`,
+      `A ${rx} ${ry} 0 ${largeArc} 0 ${b1.x.toFixed(2)} ${b1.y.toFixed(2)}`,
+      'Z',
+    ].join(' ');
+  };
+
+  const dividerColor = isDark ? '#121D18' : '#ffffff';
+
+  return (
+    <div className="flex flex-col items-center gap-5 sm:flex-row sm:items-center sm:justify-between">
+      <div className="w-full max-w-[320px] shrink-0">
+        <svg viewBox="0 0 320 205" className="h-auto w-full" role="img" aria-label="BDT 3D Pie Chart">
+          {/* Floor shadow */}
+          <ellipse
+            cx={cx}
+            cy={cy + depth + 10}
+            rx={rx * 0.96}
+            ry={ry * 0.85}
+            fill={isDark ? 'rgba(0,0,0,0.45)' : 'rgba(15,23,42,0.10)'}
+          />
+
+          {/* 3D extruded front walls */}
+          {computed.map((s) =>
+            buildFrontSideSegments(s.start, s.end).map(([a, b], idx) => (
+              <path
+                key={`${s.key}-side-${idx}`}
+                d={sideWallPath(a, b)}
+                fill={s.sideColor}
+                stroke={s.sideColor}
+                strokeWidth="0.6"
+              />
+            ))
+          )}
+
+          {/* Top faces */}
+          {computed.map((s) => (
+            <path
+              key={`${s.key}-top`}
+              d={topSlicePath(s.start, s.end)}
+              fill={s.color}
+              stroke={dividerColor}
+              strokeWidth="1.5"
+            />
+          ))}
+
+          {/* Percentage labels inside slices */}
+          {computed
+            .filter((s) => s.pct >= 8)
+            .map((s) => {
+              const isFull = s.end - s.start >= Math.PI * 2 - 0.001;
+              const lx = isFull ? cx : cx + rx * 0.56 * Math.cos(s.mid);
+              const ly = isFull ? cy : cy + ry * 0.56 * Math.sin(s.mid);
+              return (
+                <text
+                  key={`${s.key}-lbl`}
+                  x={lx.toFixed(1)}
+                  y={ly.toFixed(1)}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  fill="#ffffff"
+                  fontSize="12"
+                  fontWeight="700"
+                  style={{ paintOrder: 'stroke', stroke: 'rgba(0,0,0,0.22)', strokeWidth: '2px' }}
+                >
+                  {s.pct}%
+                </text>
+              );
+            })}
+        </svg>
+      </div>
+
+      {/* Clear exact BDT + % legend */}
+      <div className="w-full flex-1 space-y-2.5">
+        {slices.map((s) => (
+          <div
+            key={s.key}
+            className="flex items-center justify-between gap-3 rounded-xl border border-neutral-100 bg-neutral-50/70 px-3.5 py-2.5 dark:border-neutral-800 dark:bg-[#0D1612]"
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span
+                className="h-3.5 w-3.5 shrink-0 rounded-sm shadow-xs"
+                style={{ backgroundColor: s.color }}
+              />
+              <div className="min-w-0">
+                <p className="truncate text-sm font-semibold text-neutral-800 dark:text-neutral-100">
+                  {s.label}
+                </p>
+                <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                  {s.pct}%
+                </p>
+              </div>
+            </div>
+            <p className="shrink-0 whitespace-nowrap font-mono text-sm font-bold tabular-nums text-neutral-900 dark:text-neutral-50">
+              {formatMoney(s.value, 'BDT', currencyDisplay)}
+            </p>
+          </div>
+        ))}
+
+        <div className="flex items-center justify-between gap-3 border-t border-neutral-200 px-3.5 pt-2.5 dark:border-neutral-800">
+          <span className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
+            {language === 'bn' ? 'মোট BDT আউটফ্লো' : 'Total BDT Outflow'}
+          </span>
+          <span className="whitespace-nowrap font-mono text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+            {formatMoney(total, 'BDT', currencyDisplay)}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export const ReportsView: React.FC<ReportsViewProps> = ({
   accounts,
   categories,
@@ -72,8 +269,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 }) => {
   const pageRef = useRef<HTMLDivElement | null>(null);
   const summaryRef = useRef<HTMLDivElement | null>(null);
-  const barChartRef = useRef<HTMLElement | null>(null);
-  const areaChartRef = useRef<HTMLElement | null>(null);
+  const pieChartRef = useRef<HTMLElement | null>(null);
   const categoryRef = useRef<HTMLElement | null>(null);
   const accountsRef = useRef<HTMLElement | null>(null);
   const [periodMode, setPeriodMode] = useState<PeriodMode>('all');
@@ -116,129 +312,82 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     [accounts, transactions, defaultCurrency]
   );
 
+  const balances = useMemo(
+    () => computeAllAccountBalances(accounts, transactions),
+    [accounts, transactions]
+  );
+
+  const categoryMap = useMemo(
+    () => new Map(categories.map((c) => [c.id, c.name])),
+    [categories]
+  );
+
   const periodSummaries = useMemo(() => {
-    const map: Record<string, { income: number; expense: number; savings: number }> = {};
+    const map: Record<string, CurrencyBreakdown> = {};
     for (const curr of activeCurrencies) {
-      map[curr] = { income: 0, expense: 0, savings: 0 };
-    }
-    for (const tx of filteredPeriodTxs) {
-      if (!map[tx.currency]) map[tx.currency] = { income: 0, expense: 0, savings: 0 };
-      if (isTxCountedAsIncome(tx)) map[tx.currency].income += tx.amount;
-      else if (isTxCountedAsExpense(tx)) map[tx.currency].expense += tx.amount;
-    }
-    for (const curr of Object.keys(map)) {
-      map[curr].savings = map[curr].income - map[curr].expense;
+      map[curr] = computeCurrencyBreakdown(
+        curr,
+        accounts,
+        categories,
+        filteredPeriodTxs,
+        undefined,
+        balances,
+        categoryMap
+      );
     }
     return map;
-  }, [activeCurrencies, filteredPeriodTxs]);
+  }, [activeCurrencies, accounts, categories, filteredPeriodTxs, balances, categoryMap]);
 
-  // Chart data strictly for selected single currency (never mixing currencies)
-  const activeCurrencySummary = periodSummaries[chartCurrency] ?? { income: 0, expense: 0, savings: 0 };
-
-  const trendSeries = useMemo(() => {
-    if (periodMode === 'all') {
-      const monthSet = new Set<string>();
-      for (const tx of transactions) {
-        if (tx.currency === chartCurrency && tx.date && tx.date.length >= 7) {
-          if (accountFilter !== 'all' && tx.accountId !== accountFilter) continue;
-          if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) continue;
-          monthSet.add(tx.date.slice(0, 7));
-        }
+  // BDT 3D Pie Chart data (মোট ব্যয়, মোট ঋণ পরিশোধ, মোট বিনিয়োগ)
+  const bdtPieData = useMemo(() => {
+    const bdt = computeCurrencyBreakdown(
+      'BDT',
+      accounts,
+      categories,
+      filteredPeriodTxs,
+      undefined,
+      balances,
+      categoryMap
+    );
+    const total = bdt.expense + bdt.loanRepaid + bdt.invested;
+    const rawItems = [
+      {
+        key: 'expense',
+        label: language === 'bn' ? 'মোট ব্যয়' : 'Total Expense',
+        value: bdt.expense,
+        color: '#059669',
+        sideColor: '#065f46',
+      },
+      {
+        key: 'loan_repaid',
+        label: language === 'bn' ? 'মোট ঋণ পরিশোধ' : 'Loan Repaid',
+        value: bdt.loanRepaid,
+        color: '#d97706',
+        sideColor: '#92400e',
+      },
+      {
+        key: 'invested',
+        label: language === 'bn' ? 'মোট বিনিয়োগ' : 'Investment',
+        value: bdt.invested,
+        color: '#0284c7',
+        sideColor: '#075985',
+      },
+    ];
+    const slices: Pie3DSlice[] = rawItems.map((item) => ({
+      ...item,
+      pct: total > 0 ? Math.round((item.value / total) * 100) : 0,
+    }));
+    // Fix rounding drift so non-zero percentages sum cleanly to 100%
+    if (total > 0) {
+      const nonZero = slices.filter((s) => s.value > 0);
+      const sumPct = nonZero.reduce((acc, s) => acc + s.pct, 0);
+      if (nonZero.length > 0 && sumPct !== 100) {
+        const largest = nonZero.reduce((a, b) => (a.value >= b.value ? a : b));
+        largest.pct += 100 - sumPct;
       }
-      const months =
-        monthSet.size > 0
-          ? Array.from(monthSet).sort()
-          : getLastNMonthKeys(6, getCurrentMonthKey());
-      return months.map((mk) => {
-        let income = 0;
-        let expense = 0;
-        for (const tx of transactions) {
-          if (tx.currency !== chartCurrency || !tx.date.startsWith(mk)) continue;
-          if (accountFilter !== 'all' && tx.accountId !== accountFilter) continue;
-          if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) continue;
-          if (isTxCountedAsIncome(tx)) income += tx.amount;
-          else if (isTxCountedAsExpense(tx)) expense += tx.amount;
-        }
-        return {
-          label: formatMonthLabel(mk),
-          income,
-          expense,
-          savings: income - expense,
-        };
-      });
     }
-
-    if (periodMode === 'yearly') {
-      const months = Array.from({ length: 12 }, (_, i) => `${selectedYear}-${String(i + 1).padStart(2, '0')}`);
-      return months.map((mk) => {
-        let income = 0;
-        let expense = 0;
-        for (const tx of transactions) {
-          if (tx.currency !== chartCurrency || !tx.date.startsWith(mk)) continue;
-          if (accountFilter !== 'all' && tx.accountId !== accountFilter) continue;
-          if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) continue;
-          if (isTxCountedAsIncome(tx)) income += tx.amount;
-          else if (isTxCountedAsExpense(tx)) expense += tx.amount;
-        }
-        return {
-          label: mk.slice(5),
-          income,
-          expense,
-          savings: income - expense,
-        };
-      });
-    }
-
-    if (periodMode === 'daily') {
-      const [y, m, d] = selectedDate.split('-').map(Number);
-      const base = new Date(y, m - 1, d);
-      const days: string[] = [];
-      for (let i = 6; i >= 0; i--) {
-        const dt = new Date(base);
-        dt.setDate(base.getDate() - i);
-        days.push(
-          `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
-        );
-      }
-      return days.map((iso) => {
-        let income = 0;
-        let expense = 0;
-        for (const tx of transactions) {
-          if (tx.currency !== chartCurrency || tx.date !== iso) continue;
-          if (accountFilter !== 'all' && tx.accountId !== accountFilter) continue;
-          if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) continue;
-          if (isTxCountedAsIncome(tx)) income += tx.amount;
-          else if (isTxCountedAsExpense(tx)) expense += tx.amount;
-        }
-        return {
-          label: iso.slice(5),
-          income,
-          expense,
-          savings: income - expense,
-        };
-      });
-    }
-
-    // Monthly mode: show last 6 months ending at selectedMonth
-    const monthKeys = getLastNMonthKeys(6, selectedMonth);
-    return monthKeys.map((mk) => {
-      let income = 0;
-      let expense = 0;
-      for (const tx of transactions) {
-        if (tx.currency !== chartCurrency || !tx.date.startsWith(mk)) continue;
-        if (accountFilter !== 'all' && tx.accountId !== accountFilter) continue;
-        if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) continue;
-        if (isTxCountedAsIncome(tx)) income += tx.amount;
-        else if (isTxCountedAsExpense(tx)) expense += tx.amount;
-      }
-      return {
-        label: formatMonthLabel(mk).split(' ')[0],
-        income,
-        expense,
-        savings: income - expense,
-      };
-    });
-  }, [periodMode, selectedDate, selectedMonth, selectedYear, transactions, chartCurrency, accountFilter, categoryFilter]);
+    return { slices, total };
+  }, [accounts, categories, filteredPeriodTxs, balances, categoryMap, language]);
 
   const categoryBreakdown = useMemo(() => {
     const totals = new Map<string, number>();
@@ -260,11 +409,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       color: CATEGORY_COLORS[idx % CATEGORY_COLORS.length],
     }));
   }, [filteredPeriodTxs, chartCurrency, categories]);
-
-  const balances = useMemo(
-    () => computeAllAccountBalances(accounts, transactions),
-    [accounts, transactions]
-  );
 
   const years = useMemo(() => {
     const current = new Date().getFullYear();
@@ -394,178 +538,171 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
         <div className={`grid grid-cols-1 gap-4 ${activeCurrencies.length >= 3 ? 'md:grid-cols-2 xl:grid-cols-3' : 'lg:grid-cols-2'}`}>
         {activeCurrencies.map((curr) => {
-          const data = periodSummaries[curr] ?? { income: 0, expense: 0, savings: 0 };
+          const data: CurrencyBreakdown = periodSummaries[curr] ?? {
+            currency: curr,
+            balance: 0,
+            income: 0,
+            expense: 0,
+            localExpense: 0,
+            remittance: 0,
+            loanRepaid: 0,
+            invested: 0,
+          };
           const title = `${getCurrencyName(curr, language)} (${curr})`;
+          const isBdt = curr === 'BDT';
           return (
           <div
             key={curr}
-            className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]"
+            className={
+              isBdt
+                ? 'flex h-full flex-col justify-between rounded-2xl bg-[#163E54] p-4 text-white shadow-sm dark:bg-[#0F2C3C]'
+                : 'flex h-full flex-col justify-between rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#121D18]'
+            }
           >
             <div className="flex items-center justify-between gap-2">
-              <h2 className="min-w-0 truncate text-sm font-semibold text-neutral-800 dark:text-neutral-100">
+              <h2
+                className={`min-w-0 truncate text-sm font-semibold ${
+                  isBdt ? 'text-white' : 'text-neutral-800 dark:text-neutral-100'
+                }`}
+              >
                 {title} · {periodDisplayLabel}
               </h2>
               <button
                 type="button"
                 onClick={() => setChartCurrency(curr)}
-                className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                   chartCurrency === curr
-                    ? 'bg-emerald-700 text-white dark:bg-emerald-600'
-                    : 'text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/60'
+                    ? isBdt
+                      ? 'bg-white/20 text-white'
+                      : 'bg-emerald-700 text-white dark:bg-emerald-600'
+                    : isBdt
+                      ? 'text-sky-100 hover:bg-white/10'
+                      : 'text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/60'
                 }`}
               >
-                {chartCurrency === curr ? 'Viewing Charts' : 'Show Charts'}
+                {chartCurrency === curr
+                  ? language === 'bn' ? 'চার্টে দেখছে' : 'Viewing Charts'
+                  : language === 'bn' ? 'চার্ট দেখুন' : 'Show Charts'}
               </button>
             </div>
-            <div className="mt-4 grid grid-cols-3 gap-x-3 gap-y-2">
-              <div className="min-w-0">
-                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.dashboard.totalIncome}</p>
-                <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-emerald-700 dark:text-emerald-400 sm:text-base">
-                  {formatMoney(data.income, curr, currencyDisplay)}
-                </p>
+            {isBdt ? (
+              <div className="mt-3 grid grid-cols-4 gap-x-1.5 border-t border-white/15 pt-3 sm:gap-x-2.5">
+                <div className="min-w-0">
+                  <p className="truncate text-[10px] leading-tight text-sky-100/80 sm:text-[11px]">
+                    {language === 'bn' ? 'মোট আয়' : 'Income'}
+                  </p>
+                  <p className="mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums text-emerald-200 sm:text-xs">
+                    {formatMoney(data.income, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-[10px] leading-tight text-sky-100/80 sm:text-[11px]">
+                    {language === 'bn' ? 'ঋণ পরিশোধ' : 'Loan Paid'}
+                  </p>
+                  <p className="mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums text-amber-200 sm:text-xs">
+                    {formatMoney(data.loanRepaid, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-[10px] leading-tight text-sky-100/80 sm:text-[11px]">
+                    {language === 'bn' ? 'বিনিয়োগ' : 'Invest'}
+                  </p>
+                  <p className="mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums text-sky-200 sm:text-xs">
+                    {formatMoney(data.invested, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-[10px] leading-tight text-sky-100/80 sm:text-[11px]">
+                    {language === 'bn' ? 'মোট ব্যয়' : 'Expense'}
+                  </p>
+                  <p className="mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums text-white sm:text-xs">
+                    {formatMoney(data.expense, curr, currencyDisplay)}
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.dashboard.totalExpenses}</p>
-                <p className="mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums text-neutral-900 dark:text-neutral-100 sm:text-base">
-                  {formatMoney(data.expense, curr, currencyDisplay)}
-                </p>
+            ) : (
+              <div className="mt-3 grid grid-cols-3 gap-x-2 border-t border-neutral-100 pt-3 dark:border-neutral-800 sm:gap-x-3">
+                <div className="min-w-0">
+                  <p className="truncate text-[10px] leading-tight text-neutral-500 dark:text-neutral-400 sm:text-[11px]">
+                    {language === 'bn' ? 'মোট আয়' : 'Total Income'}
+                  </p>
+                  <p className="mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums text-emerald-700 dark:text-emerald-400 sm:text-xs">
+                    {formatMoney(data.income, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-[10px] leading-tight text-neutral-500 dark:text-neutral-400 sm:text-[11px]">
+                    {language === 'bn' ? 'লোকাল খরচ' : 'Local Expense'}
+                  </p>
+                  <p className="mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums text-neutral-900 dark:text-neutral-100 sm:text-xs">
+                    {formatMoney(data.localExpense, curr, currencyDisplay)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-[10px] leading-tight text-neutral-500 dark:text-neutral-400 sm:text-[11px]">
+                    {language === 'bn' ? 'মোট রেমিট্যান্স' : 'Remittance'}
+                  </p>
+                  <p className="mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums text-sky-700 dark:text-sky-400 sm:text-xs">
+                    {formatMoney(data.remittance, curr, currencyDisplay)}
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">{t.dashboard.totalSavings}</p>
-                <p
-                  className={`mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums sm:text-base ${
-                    data.savings >= 0
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-rose-600 dark:text-rose-400'
-                  }`}
-                >
-                  {formatMoney(data.savings, curr, currencyDisplay)}
-                </p>
-              </div>
-            </div>
+            )}
           </div>
           );
         })}
         </div>
       </div>
 
-      {/* Charts grid strictly scoped to chartCurrency */}
+      {/* BDT 3D Pie Chart (মোট ব্যয়, মোট ঋণ পরিশোধ, মোট বিনিয়োগ) */}
+      <section ref={pieChartRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
+              {language === 'bn'
+                ? `BDT ৩ডি পাই চার্ট · ${periodDisplayLabel}`
+                : `BDT 3D Breakdown · ${periodDisplayLabel}`}
+            </h3>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400">
+              {language === 'bn'
+                ? 'মোট ব্যয়, মোট ঋণ পরিশোধ ও মোট বিনিয়োগের শতকরা ও টাকার হিসাব'
+                : 'Share of total expenses, loan repayments, and investments in BDT'}
+            </p>
+          </div>
+          <ExportMediaButtons
+            targetRef={pieChartRef}
+            filenameBase={`ruhul-finance-bdt-pie3d-${periodFileSlug}`}
+            title={
+              language === 'bn'
+                ? `BDT ৩ডি পাই চার্ট (${periodDisplayLabel})`
+                : `BDT 3D Pie Chart (${periodDisplayLabel})`
+            }
+            isDark={isDark}
+            isBengali={language === 'bn'}
+            compact
+            onNotify={onNotify}
+          />
+        </div>
+
+        {bdtPieData.total <= 0 ? (
+          <p className="py-12 text-center text-sm text-neutral-500 dark:text-neutral-400">
+            {language === 'bn'
+              ? 'এই সময়ে BDT-তে কোনো ব্যয়, ঋণ পরিশোধ বা বিনিয়োগের তথ্য নেই।'
+              : 'No BDT expense, loan repayment, or investment data for this period.'}
+          </p>
+        ) : (
+          <BdtPie3DChart
+            slices={bdtPieData.slices}
+            total={bdtPieData.total}
+            currencyDisplay={currencyDisplay}
+            isDark={isDark}
+            language={language}
+          />
+        )}
+      </section>
+
+      {/* Remaining analytics grid */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-        {/* Income vs Expense Chart */}
-        <section ref={barChartRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
-          <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
-                {t.reports.incomeVsExpense} ({chartCurrency})
-              </h3>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                {periodMode === 'all'
-                  ? language === 'bn'
-                    ? 'সব মাসের তুলনা'
-                    : 'All recorded months'
-                  : periodMode === 'daily'
-                    ? '7-day window'
-                    : periodMode === 'monthly'
-                      ? '6-month comparison'
-                      : `Months in ${selectedYear}`}
-              </p>
-            </div>
-            <ExportMediaButtons
-              targetRef={barChartRef}
-              filenameBase={`ruhul-finance-income-expense-${chartCurrency}-${periodFileSlug}`}
-              title={`${t.reports.incomeVsExpense} (${chartCurrency})`}
-              isDark={isDark}
-              isBengali={language === 'bn'}
-              compact
-              onNotify={onNotify}
-            />
-          </div>
-
-          <div className="h-[260px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={trendSeries} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(148,163,184,0.22)" />
-                <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                <YAxis
-                  tick={{ fontSize: 11, fill: '#64748b' }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(v) => formatCompactMoney(Number(v), chartCurrency).split(' ')[0]}
-                />
-                <Tooltip
-                  formatter={(value) => formatMoney(Number(value), chartCurrency, currencyDisplay)}
-                  contentStyle={{
-                    borderRadius: '12px',
-                    border: '1px solid rgba(148,163,184,0.3)',
-                    fontSize: '12px',
-                  }}
-                />
-                <Bar dataKey="income" name={t.actions.income} fill="#059669" radius={[6, 6, 0, 0]} maxBarSize={28} />
-                <Bar dataKey="expense" name={t.actions.expense} fill="#64748b" radius={[6, 6, 0, 0]} maxBarSize={28} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </section>
-
-        {/* Savings Trend Chart */}
-        <section ref={areaChartRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
-          <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
-                {t.reports.savingsTrend} ({chartCurrency})
-              </h3>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                Net period savings: {formatMoney(activeCurrencySummary.savings, chartCurrency, currencyDisplay)}
-              </p>
-            </div>
-            <ExportMediaButtons
-              targetRef={areaChartRef}
-              filenameBase={`ruhul-finance-savings-${chartCurrency}-${periodFileSlug}`}
-              title={`${t.reports.savingsTrend} (${chartCurrency})`}
-              isDark={isDark}
-              isBengali={language === 'bn'}
-              compact
-              onNotify={onNotify}
-            />
-          </div>
-
-          <div className="h-[260px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={trendSeries} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="savingsFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#059669" stopOpacity={0.28} />
-                    <stop offset="95%" stopColor="#059669" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(148,163,184,0.22)" />
-                <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                <YAxis
-                  tick={{ fontSize: 11, fill: '#64748b' }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(v) => formatCompactMoney(Number(v), chartCurrency).split(' ')[0]}
-                />
-                <Tooltip
-                  formatter={(value) => formatMoney(Number(value), chartCurrency, currencyDisplay)}
-                  contentStyle={{
-                    borderRadius: '12px',
-                    border: '1px solid rgba(148,163,184,0.3)',
-                    fontSize: '12px',
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="savings"
-                  name={t.dashboard.totalSavings}
-                  stroke="#059669"
-                  strokeWidth={2.5}
-                  fill="url(#savingsFill)"
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </section>
 
         {/* Category-wise Expense Chart */}
         <section ref={categoryRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">

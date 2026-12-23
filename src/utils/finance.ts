@@ -165,6 +165,72 @@ export function computeCurrencySummary(
   };
 }
 
+export interface CurrencyBreakdown {
+  currency: Currency;
+  balance: number;
+  income: number;
+  expense: number; // regular expense + inv_loss (excludes loan repay, inv principal, transfers)
+  localExpense: number; // expense excluding remittance
+  remittance: number; // remittance expenses sent out
+  loanRepaid: number; // loan_repay_paid
+  invested: number; // inv_principal
+}
+
+const REMITTANCE_KEYWORD_RE = /remit|রেমিট|hundi|হুন্ডি|দেশে পাঠ|bd send|sent to bd|send home/i;
+
+export function isRemittanceTx(tx: Transaction, categoryMap: Map<string, string>): boolean {
+  if (tx.linkedPairTxId) return true;
+  const catName = tx.categoryId ? categoryMap.get(tx.categoryId) ?? '' : '';
+  return REMITTANCE_KEYWORD_RE.test(`${catName} ${tx.description} ${tx.notes ?? ''}`);
+}
+
+export function computeCurrencyBreakdown(
+  currency: Currency,
+  accounts: Account[],
+  categories: Category[],
+  transactions: Transaction[],
+  periodPrefix?: string,
+  precomputedBalances?: Record<string, number>,
+  categoryMap?: Map<string, string>
+): CurrencyBreakdown {
+  const balances = precomputedBalances ?? computeAllAccountBalances(accounts, transactions);
+  const catMap = categoryMap ?? new Map(categories.map((c) => [c.id, c.name]));
+
+  const balance = accounts
+    .filter((a) => a.currency === currency)
+    .reduce((sum, a) => sum + (balances[a.id] ?? 0), 0);
+
+  let income = 0;
+  let expense = 0;
+  let localExpense = 0;
+  let remittance = 0;
+  let loanRepaid = 0;
+  let invested = 0;
+
+  for (const tx of transactions) {
+    if (tx.currency !== currency) continue;
+    if (tx.type === 'transfer') continue; // Same-currency transfers never count in overview/reports
+    if (periodPrefix && !tx.date.startsWith(periodPrefix)) continue;
+
+    if (isTxCountedAsIncome(tx)) {
+      income += tx.amount;
+    } else if (tx.refAction === 'loan_repay_paid') {
+      loanRepaid += tx.amount;
+    } else if (tx.refAction === 'inv_principal') {
+      invested += tx.amount;
+    } else if (isTxCountedAsExpense(tx)) {
+      expense += tx.amount;
+      if (isRemittanceTx(tx, catMap)) {
+        remittance += tx.amount;
+      } else {
+        localExpense += tx.amount;
+      }
+    }
+  }
+
+  return { currency, balance, income, expense, localExpense, remittance, loanRepaid, invested };
+}
+
 export function computeLoanMetrics(loan: Loan): {
   paid: number;
   remaining: number;

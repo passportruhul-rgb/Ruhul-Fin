@@ -35,7 +35,7 @@ import {
 import { Translations } from '../i18n/translations';
 import {
   computeAllAccountBalances,
-  computeCurrencySummary,
+  computeCurrencyBreakdown,
   computeInvestmentMetrics,
   computeLoanMetrics,
   formatMoney,
@@ -165,21 +165,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [visibleCurrencies, primarySummaryCurr]
   );
 
+  const accountBalances = useMemo(
+    () => computeAllAccountBalances(accounts, transactions),
+    [accounts, transactions]
+  );
+
+  const categoryMap = useMemo(
+    () => new Map(categories.map((c) => [c.id, c.name])),
+    [categories]
+  );
+
   const currencyCards = useMemo(
     () =>
       visibleCurrencies.map((curr) => {
-        const summary = computeCurrencySummary(curr, accounts, transactions, periodPrefix);
+        const summary = computeCurrencyBreakdown(
+          curr,
+          accounts,
+          categories,
+          transactions,
+          periodPrefix,
+          accountBalances,
+          categoryMap
+        );
         const openingTotal = accounts
           .filter((a) => a.currency === curr)
           .reduce((sum, a) => sum + a.openingBalance, 0);
         return { curr, summary, openingTotal };
       }),
-    [visibleCurrencies, accounts, transactions, periodPrefix]
-  );
-
-  const accountBalances = useMemo(
-    () => computeAllAccountBalances(accounts, transactions),
-    [accounts, transactions]
+    [visibleCurrencies, accounts, categories, transactions, periodPrefix, accountBalances, categoryMap]
   );
 
   const hiddenAccountSet = useMemo(
@@ -393,124 +406,149 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         aria-label="Independent currency balances"
       >
         {currencyCards.map(({ curr, summary, openingTotal }, index) => {
-          const isPrimary = index === 0;
+          const isBdt = curr === 'BDT';
+          const isPrimary = index === 0 && !isBdt;
+          const isFilled = isPrimary || isBdt;
           const currName = getCurrencyName(curr, language);
           const info = getCurrencyInfo(curr);
+
+          const cardClass = isBdt
+            ? 'flex h-full flex-col justify-between rounded-2xl bg-[#163E54] p-5 text-white shadow-sm dark:bg-[#0F2C3C]'
+            : isPrimary
+              ? 'flex h-full flex-col justify-between rounded-2xl bg-emerald-800 p-5 text-white shadow-sm dark:bg-emerald-900'
+              : 'flex h-full flex-col justify-between rounded-2xl border border-neutral-200 bg-white p-5 text-neutral-900 dark:border-neutral-800 dark:bg-[#121D18] dark:text-neutral-50';
+
+          const subTextClass = isBdt
+            ? 'text-sky-100/85'
+            : isPrimary
+              ? 'text-emerald-100/90'
+              : 'text-neutral-500 dark:text-neutral-400';
+
+          const codeTextClass = isBdt
+            ? 'text-sky-200'
+            : isPrimary
+              ? 'text-emerald-100'
+              : 'text-emerald-700 dark:text-emerald-400';
+
+          const dividerClass = isFilled
+            ? 'border-white/15'
+            : 'border-neutral-100 dark:border-neutral-800';
+
+          const metricLabelClass = isBdt
+            ? 'text-[10px] leading-tight text-sky-100/80 sm:text-[11px]'
+            : isPrimary
+              ? 'text-[10px] leading-tight text-emerald-100/80 sm:text-[11px]'
+              : 'text-[10px] leading-tight text-neutral-500 dark:text-neutral-400 sm:text-[11px]';
+
           return (
-            <div
-              key={curr}
-              className={
-                isPrimary
-                  ? 'rounded-2xl bg-emerald-800 p-6 text-white shadow-sm dark:bg-emerald-900'
-                  : 'rounded-2xl border border-neutral-200 bg-white p-6 text-neutral-900 dark:border-neutral-800 dark:bg-[#121D18] dark:text-neutral-50'
-              }
-            >
-              <div className="flex items-start justify-between gap-4">
+            <div key={curr} className={cardClass}>
+              <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p
-                    className={`text-xs font-medium leading-snug ${
-                      isPrimary
-                        ? 'text-emerald-100/90'
-                        : 'text-neutral-500 dark:text-neutral-400'
-                    }`}
-                  >
+                  <p className={`text-xs font-medium leading-snug ${subTextClass}`}>
                     {currName} · {t.dashboard.totalBalance}
                   </p>
-                  <p className="mt-2 break-words font-mono text-3xl font-semibold leading-tight tracking-tight tabular-nums sm:text-4xl">
+                  <p className="mt-1.5 break-words font-mono text-2xl font-semibold leading-tight tracking-tight tabular-nums sm:text-3xl">
                     {formatMoney(summary.balance, curr, currencyDisplay)}
                   </p>
                 </div>
-                <span
-                  className={`shrink-0 text-xs font-semibold tracking-wide ${
-                    isPrimary
-                      ? 'text-emerald-100'
-                      : 'text-emerald-700 dark:text-emerald-400'
-                  }`}
-                >
+                <span className={`shrink-0 text-xs font-semibold tracking-wide ${codeTextClass}`}>
                   {info.code}
                 </span>
               </div>
 
-              <div
-                className={`mt-6 grid grid-cols-3 gap-x-3 gap-y-2 border-t pt-4 ${
-                  isPrimary
-                    ? 'border-white/15'
-                    : 'border-neutral-100 dark:border-neutral-800'
-                }`}
-              >
-                <div className="min-w-0">
+              <div>
+                {isBdt ? (
+                  <div className={`mt-4 grid grid-cols-4 gap-x-1.5 border-t pt-3 sm:gap-x-2.5 ${dividerClass}`}>
+                    <div className="min-w-0">
+                      <p className={`truncate ${metricLabelClass}`}>
+                        {language === 'bn' ? 'মোট আয়' : 'Income'}
+                      </p>
+                      <p className="mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums text-emerald-200 sm:text-xs">
+                        {formatMoney(summary.income, curr, currencyDisplay)}
+                      </p>
+                    </div>
+                    <div className="min-w-0">
+                      <p className={`truncate ${metricLabelClass}`}>
+                        {language === 'bn' ? 'ঋণ পরিশোধ' : 'Loan Paid'}
+                      </p>
+                      <p className="mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums text-amber-200 sm:text-xs">
+                        {formatMoney(summary.loanRepaid, curr, currencyDisplay)}
+                      </p>
+                    </div>
+                    <div className="min-w-0">
+                      <p className={`truncate ${metricLabelClass}`}>
+                        {language === 'bn' ? 'বিনিয়োগ' : 'Invest'}
+                      </p>
+                      <p className="mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums text-sky-200 sm:text-xs">
+                        {formatMoney(summary.invested, curr, currencyDisplay)}
+                      </p>
+                    </div>
+                    <div className="min-w-0">
+                      <p className={`truncate ${metricLabelClass}`}>
+                        {language === 'bn' ? 'মোট ব্যয়' : 'Expense'}
+                      </p>
+                      <p className="mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums text-white sm:text-xs">
+                        {formatMoney(summary.expense, curr, currencyDisplay)}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className={`mt-4 grid grid-cols-3 gap-x-2 border-t pt-3 sm:gap-x-3 ${dividerClass}`}>
+                    <div className="min-w-0">
+                      <p className={`truncate ${metricLabelClass}`}>
+                        {language === 'bn' ? 'মোট আয়' : 'Total Income'}
+                      </p>
+                      <p
+                        className={`mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums sm:text-xs ${
+                          isPrimary ? 'text-white' : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {formatMoney(summary.income, curr, currencyDisplay)}
+                      </p>
+                    </div>
+                    <div className="min-w-0">
+                      <p className={`truncate ${metricLabelClass}`}>
+                        {language === 'bn' ? 'লোকাল খরচ' : 'Local Expense'}
+                      </p>
+                      <p
+                        className={`mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums sm:text-xs ${
+                          isPrimary ? 'text-emerald-50' : 'text-neutral-800 dark:text-neutral-200'
+                        }`}
+                      >
+                        {formatMoney(summary.localExpense, curr, currencyDisplay)}
+                      </p>
+                    </div>
+                    <div className="min-w-0">
+                      <p className={`truncate ${metricLabelClass}`}>
+                        {language === 'bn' ? 'মোট রেমিট্যান্স' : 'Remittance'}
+                      </p>
+                      <p
+                        className={`mt-0.5 break-words font-mono text-[11px] font-semibold leading-tight tabular-nums sm:text-xs ${
+                          isPrimary ? 'text-sky-200' : 'text-sky-700 dark:text-sky-400'
+                        }`}
+                      >
+                        {formatMoney(summary.remittance, curr, currencyDisplay)}
+                      </p>
+                    </div>
+                  </div>
+                )}
+                {openingTotal !== 0 && (
                   <p
-                    className={`text-xs leading-snug ${
-                      isPrimary
-                        ? 'text-emerald-100/80'
-                        : 'text-neutral-500 dark:text-neutral-400'
+                    className={`mt-2 text-[10px] ${
+                      isBdt
+                        ? 'text-sky-100/70'
+                        : isPrimary
+                          ? 'text-emerald-100/75'
+                          : 'text-neutral-500 dark:text-neutral-400'
                     }`}
                   >
-                    {t.dashboard.totalIncome}
+                    {t.form.openingBalance}:{' '}
+                    <span className="font-mono tabular-nums">
+                      {formatMoney(openingTotal, curr, currencyDisplay)}
+                    </span>
                   </p>
-                  <p
-                    className={`mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums sm:text-base ${
-                      isPrimary ? 'text-white' : 'text-emerald-700 dark:text-emerald-400'
-                    }`}
-                  >
-                    {formatMoney(summary.income, curr, currencyDisplay)}
-                  </p>
-                </div>
-                <div className="min-w-0">
-                  <p
-                    className={`text-xs leading-snug ${
-                      isPrimary
-                        ? 'text-emerald-100/80'
-                        : 'text-neutral-500 dark:text-neutral-400'
-                    }`}
-                  >
-                    {t.dashboard.totalExpenses}
-                  </p>
-                  <p
-                    className={`mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums sm:text-base ${
-                      isPrimary ? 'text-emerald-50' : 'text-neutral-800 dark:text-neutral-200'
-                    }`}
-                  >
-                    {formatMoney(summary.expenses, curr, currencyDisplay)}
-                  </p>
-                </div>
-                <div className="min-w-0">
-                  <p
-                    className={`text-xs leading-snug ${
-                      isPrimary
-                        ? 'text-emerald-100/80'
-                        : 'text-neutral-500 dark:text-neutral-400'
-                    }`}
-                  >
-                    {t.dashboard.totalSavings}
-                  </p>
-                  <p
-                    className={`mt-1 break-words font-mono text-xs font-semibold leading-snug tabular-nums sm:text-base ${
-                      isPrimary
-                        ? 'text-emerald-100'
-                        : summary.savings >= 0
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                    }`}
-                  >
-                    {formatMoney(summary.savings, curr, currencyDisplay)}
-                  </p>
-                </div>
+                )}
               </div>
-              {openingTotal !== 0 && (
-                <p
-                  className={`mt-3 text-[11px] ${
-                    isPrimary
-                      ? 'text-emerald-100/75'
-                      : 'text-neutral-500 dark:text-neutral-400'
-                  }`}
-                >
-                  {t.form.openingBalance}:{' '}
-                  <span className="font-mono tabular-nums">
-                    {formatMoney(openingTotal, curr, currencyDisplay)}
-                  </span>
-                </p>
-              )}
             </div>
           );
         })}
