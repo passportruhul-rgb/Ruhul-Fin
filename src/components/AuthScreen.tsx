@@ -212,7 +212,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       <div className="flex items-center justify-between px-5 py-4">
         <div className="flex items-center gap-2.5">
           <img
-            src="/pwa-192x192.png"
+            src={`${import.meta.env.BASE_URL}pwa-192x192.png`}
             alt="Ruhul Finance logo"
             className="h-9 w-9 rounded-full object-cover object-top ring-2 ring-emerald-700/15"
           />

@@ -1071,7 +1071,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </p>
         <div className="mt-4 flex flex-col items-start gap-4 sm:flex-row sm:items-center">
           <img
-            src="/pwa-512x512.png"
+            src={`${import.meta.env.BASE_URL}pwa-512x512.png`}
             alt="Ruhul Amin"
             className="h-20 w-20 shrink-0 rounded-2xl object-cover object-top ring-2 ring-emerald-700/20"
           />

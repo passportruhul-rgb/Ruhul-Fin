@@ -1402,7 +1402,7 @@ export default function App() {
             className="mb-6 flex items-center gap-2.5 px-2 text-left"
           >
             <img
-              src="/pwa-192x192.png"
+              src={`${import.meta.env.BASE_URL}pwa-192x192.png`}
               alt="Ruhul Finance logo"
               className="h-9 w-9 shrink-0 rounded-full object-cover object-top ring-2 ring-emerald-700/15"
             />
@@ -1531,7 +1531,7 @@ export default function App() {
               className="flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               <img
-                src="/pwa-192x192.png"
+                src={`${import.meta.env.BASE_URL}pwa-192x192.png`}
                 alt="Ruhul Finance logo"
                 className="h-7 w-7 shrink-0 rounded-full object-cover object-top ring-1 ring-emerald-700/15"
               />
