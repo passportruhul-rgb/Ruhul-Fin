@@ -38,7 +38,7 @@ import {
   exportDatabaseToJson,
   generateId,
   getAutoBackupInterval,
-  getHomeRemittanceCurrencies,
+  getHomeRemittanceCurrency,
   getLastBackupAt,
   getLastBackupMeta,
   getStorageMode,
@@ -51,7 +51,7 @@ import {
   saveLastBackupMeta,
   saveOfflineDatabase,
   setAutoBackupInterval,
-  setHomeRemittanceCurrencies,
+  setHomeRemittanceCurrency,
   setLastBackupAt,
   setStorageMode,
   shareBackupFile,
@@ -148,8 +148,8 @@ export default function App() {
   const [autoBackupInterval, setAutoBackupIntervalState] = useState<AutoBackupInterval>(() =>
     getAutoBackupInterval()
   );
-  const [savedHomeRemitPair, setSavedHomeRemitPair] = useState<[Currency, Currency] | null>(() =>
-    getHomeRemittanceCurrencies()
+  const [savedHomeRemitCurr, setSavedHomeRemitCurr] = useState<Currency | null>(() =>
+    getHomeRemittanceCurrency()
   );
   const autoBackupCheckedRef = useRef(false);
 
@@ -349,18 +349,14 @@ export default function App() {
     [db.accounts, db.transactions, db.loans, db.investments, db.settings.defaultCurrency, db.settings.overviewCurrencies]
   );
 
-  const effectiveHomeRemitCurrencies: [Currency, Currency] = useMemo(() => {
-    if (savedHomeRemitPair && savedHomeRemitPair[0] && savedHomeRemitPair[1]) {
-      return savedHomeRemitPair;
-    }
-    const first = activeCurrencies.find((c) => c !== 'BDT') ?? activeCurrencies[0] ?? 'SAR';
-    const second = activeCurrencies.find((c) => c !== first) ?? 'BDT';
-    return [first, second];
-  }, [savedHomeRemitPair, activeCurrencies]);
+  const effectiveHomeRemitCurrency: Currency = useMemo(() => {
+    if (savedHomeRemitCurr) return savedHomeRemitCurr;
+    return activeCurrencies.find((c) => c !== 'BDT') ?? activeCurrencies[0] ?? 'SAR';
+  }, [savedHomeRemitCurr, activeCurrencies]);
 
-  const handleChangeHomeRemitCurrencies = (pair: [Currency, Currency]) => {
-    setSavedHomeRemitPair(pair);
-    setHomeRemittanceCurrencies(pair);
+  const handleChangeHomeRemitCurrency = (curr: Currency) => {
+    setSavedHomeRemitCurr(curr);
+    setHomeRemittanceCurrency(curr);
   };
 
   const sidebarBalances = useMemo(() => {
@@ -1753,7 +1749,7 @@ export default function App() {
                 overviewMaxCurrencies={db.settings.overviewMaxCurrencies}
                 overviewHiddenAccountIds={db.settings.overviewHiddenAccountIds}
                 overviewSummaryCurrency={db.settings.overviewSummaryCurrency}
-                homeRemitCurrencies={effectiveHomeRemitCurrencies}
+                homeRemitCurrency={effectiveHomeRemitCurrency}
                 language={db.settings.language}
                 isDark={db.settings.theme === 'dark'}
                 t={t}
@@ -1884,8 +1880,8 @@ export default function App() {
                   lastBackupMeta={lastBackupMeta}
                   lastBackupLocation={lastBackupMeta?.location ?? lastBackupExport?.location ?? null}
                   onUpdateBackupMeta={handleUpdateBackupMeta}
-                  homeRemitCurrencies={effectiveHomeRemitCurrencies}
-                  onChangeHomeRemitCurrencies={handleChangeHomeRemitCurrencies}
+                  homeRemitCurrency={effectiveHomeRemitCurrency}
+                  onChangeHomeRemitCurrency={handleChangeHomeRemitCurrency}
                   onSwitchToCloud={handleSwitchToCloud}
                   onSwitchToOffline={handleEnterOfflineMode}
                   userDisplayName={userDisplayName || user?.displayName || 'User'}

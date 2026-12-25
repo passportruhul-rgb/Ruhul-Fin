@@ -61,7 +61,7 @@ interface DashboardViewProps {
   overviewMaxCurrencies?: number;
   overviewHiddenAccountIds?: string[];
   overviewSummaryCurrency?: Currency;
-  homeRemitCurrencies?: [Currency, Currency];
+  homeRemitCurrency?: Currency;
   language: Language;
   isDark: boolean;
   t: Translations;
@@ -84,7 +84,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   overviewMaxCurrencies,
   overviewHiddenAccountIds,
   overviewSummaryCurrency,
-  homeRemitCurrencies,
+  homeRemitCurrency,
   language,
   isDark,
   t,
@@ -258,31 +258,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
     }
 
-    // Remittance vs local expenses for the selected primary summary currency
-    let sabRemit = 0;
-    let barqRemit = 0;
-    let otherRemit = 0;
+    // Remittance & local expenses for primary summary currency + total income per currency
     let localExpense = 0;
+    const totalIncomeByCurr: Record<string, number> = {};
     const catMap = new Map(categories.map((c) => [c.id, c.name]));
-    const accMap = new Map(accounts.map((a) => [a.id, a.name]));
 
     for (const tx of transactions) {
-      if (tx.currency !== primarySummaryCurr) continue;
+      if (tx.type === 'transfer') continue;
       if (periodPrefix && !tx.date.startsWith(periodPrefix)) continue;
+
+      if (isTxCountedAsIncome(tx)) {
+        totalIncomeByCurr[tx.currency] = (totalIncomeByCurr[tx.currency] ?? 0) + tx.amount;
+        continue;
+      }
+
+      if (tx.currency !== primarySummaryCurr) continue;
       if (!isTxCountedAsExpense(tx)) continue;
 
-      const catName = tx.categoryId ? catMap.get(tx.categoryId) ?? '' : '';
-      const text = `${catName} ${tx.description} ${tx.notes ?? ''}`.toLowerCase();
-      const isRemittance =
-        Boolean(tx.linkedPairTxId) ||
-        /remit|রেমিট|hundi|হুন্ডি|দেশে পাঠ|bd send|sent to bd|send home/.test(text);
-
-      if (isRemittance) {
-        const accName = (accMap.get(tx.accountId) ?? '').toLowerCase();
-        if (/\bsab\b|সাব/.test(accName)) sabRemit += tx.amount;
-        else if (/barq|বার্ক/.test(accName)) barqRemit += tx.amount;
-        else otherRemit += tx.amount;
-      } else {
+      if (!isRemittanceTx(tx, catMap)) {
         localExpense += tx.amount;
       }
     }
@@ -295,57 +288,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       loanTakenTotal,
       loanGivenDue,
       loanGivenTotal,
-      sabRemit,
-      barqRemit,
-      otherRemit,
-      totalRemit: sabRemit + barqRemit + otherRemit,
+      totalIncomeByCurr,
       localExpense,
     };
-  }, [investments, loans, transactions, categories, accounts, periodPrefix, primarySummaryCurr]);
+  }, [investments, loans, transactions, categories, periodPrefix, primarySummaryCurr]);
 
-  // Two user-selectable Remittance currencies for the Home Screen
-  const remitPairCurrencies: [Currency, Currency] = useMemo(() => {
-    if (homeRemitCurrencies && homeRemitCurrencies[0] && homeRemitCurrencies[1]) {
-      return homeRemitCurrencies;
-    }
-    const first = activeCurrencies.find((c) => c !== 'BDT') ?? activeCurrencies[0] ?? 'SAR';
-    const second = activeCurrencies.find((c) => c !== first) ?? 'BDT';
-    return [first, second];
-  }, [homeRemitCurrencies, activeCurrencies]);
+  // Single user-selectable Remittance currency for the Remittance box on Home
+  const selectedRemitCurr: Currency = useMemo(() => {
+    if (homeRemitCurrency) return homeRemitCurrency;
+    return activeCurrencies.find((c) => c !== 'BDT') ?? primarySummaryCurr ?? 'SAR';
+  }, [homeRemitCurrency, activeCurrencies, primarySummaryCurr]);
 
-  const remitPairCards = useMemo(() => {
+  const remitBoxData = useMemo(() => {
     const accMap = new Map(accounts.map((a) => [a.id, a.name]));
-    return remitPairCurrencies.map((curr) => {
-      let sent = 0;
-      let received = 0;
-      let sab = 0;
-      let barq = 0;
-      for (const tx of transactions) {
-        if (tx.currency !== curr) continue;
-        if (periodPrefix && !tx.date.startsWith(periodPrefix)) continue;
-        if (!isRemittanceTx(tx, categoryMap)) continue;
-        if (isTxCountedAsExpense(tx)) {
-          sent += tx.amount;
-          const accName = (accMap.get(tx.accountId) ?? '').toLowerCase();
-          if (/\bsab\b|সাব/.test(accName)) sab += tx.amount;
-          else if (/barq|বার্ক/.test(accName)) barq += tx.amount;
-        } else if (isTxCountedAsIncome(tx)) {
-          received += tx.amount;
-        }
+    let sent = 0;
+    let received = 0;
+    let sab = 0;
+    let barq = 0;
+    for (const tx of transactions) {
+      if (tx.currency !== selectedRemitCurr) continue;
+      if (periodPrefix && !tx.date.startsWith(periodPrefix)) continue;
+      if (!isRemittanceTx(tx, categoryMap)) continue;
+      if (isTxCountedAsExpense(tx)) {
+        sent += tx.amount;
+        const accName = (accMap.get(tx.accountId) ?? '').toLowerCase();
+        if (/\bsab\b|সাব/.test(accName)) sab += tx.amount;
+        else if (/barq|বার্ক/.test(accName)) barq += tx.amount;
+      } else if (isTxCountedAsIncome(tx)) {
+        received += tx.amount;
       }
-      const mode: 'sent' | 'received' = sent > 0 || received === 0 ? 'sent' : 'received';
-      const primaryAmount = mode === 'sent' ? sent : received;
-      return {
-        currency: curr,
-        sent,
-        received,
-        sab,
-        barq,
-        mode,
-        primaryAmount,
-      };
-    });
-  }, [remitPairCurrencies, transactions, periodPrefix, categoryMap, accounts]);
+    }
+    const mode: 'sent' | 'received' = sent > 0 || received === 0 ? 'sent' : 'received';
+    return {
+      currency: selectedRemitCurr,
+      sent,
+      received,
+      sab,
+      barq,
+      mode,
+      amount: mode === 'sent' ? sent : received,
+    };
+  }, [selectedRemitCurr, transactions, periodPrefix, categoryMap, accounts]);
 
   const selectedAccount = selectedAccountId
     ? accounts.find((a) => a.id === selectedAccountId) ?? null
@@ -602,74 +585,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         })}
       </section>
 
-      {/* Prominent 2-Currency Remittance Summary (selectable in Settings) */}
-      <section
-        aria-label={language === 'bn' ? 'রেমিট্যান্স সারসংক্ষেপ' : 'Remittance Summary'}
-        className="rounded-2xl border border-sky-200/80 bg-white p-4 dark:border-sky-900/60 dark:bg-[#121D18]"
-      >
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-400">
-              <Send className="h-3.5 w-3.5" />
-            </div>
-            <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-50">
-              {language === 'bn' ? 'মোট রেমিট্যান্স' : 'Total Remittance'}
-              <span className="ml-1.5 text-xs font-normal text-neutral-500 dark:text-neutral-400">
-                · {periodLabel}
-              </span>
-            </h2>
-          </div>
-          <button
-            data-export-ignore="true"
-            type="button"
-            onClick={() => onNavigate('settings')}
-            className="text-[11px] font-semibold text-sky-700 hover:underline dark:text-sky-400 whitespace-nowrap"
-          >
-            {language === 'bn' ? 'মুদ্রা বদলান' : 'Change'}
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {remitPairCards.map((item, idx) => (
-            <button
-              key={`${item.currency}-${idx}`}
-              type="button"
-              onClick={() => onNavigate('transactions')}
-              className="flex items-start justify-between gap-3 rounded-xl border border-neutral-100 bg-neutral-50/70 px-3.5 py-3 text-left transition-colors hover:border-sky-300 dark:border-neutral-800 dark:bg-[#0D1612] dark:hover:border-sky-800"
-            >
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-neutral-700 dark:text-neutral-200">
-                  {getCurrencyName(item.currency, language)} ({item.currency})
-                </p>
-                <p className="mt-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">
-                  {item.mode === 'sent'
-                    ? language === 'bn'
-                      ? 'পাঠানো রেমিট্যান্স'
-                      : 'Remittance Sent'
-                    : language === 'bn'
-                      ? 'প্রাপ্ত রেমিট্যান্স'
-                      : 'Remittance Received'}
-                </p>
-                {item.mode === 'sent' && (item.sab > 0 || item.barq > 0) && (
-                  <p className="mt-1 font-mono text-[10px] text-neutral-500 dark:text-neutral-400">
-                    SAB {Math.round(item.sab)} · Barq {Math.round(item.barq)}
-                  </p>
-                )}
-                {item.sent > 0 && item.received > 0 && (
-                  <p className="mt-1 font-mono text-[10px] text-emerald-700 dark:text-emerald-400">
-                    {language === 'bn' ? 'প্রাপ্ত: ' : 'Received: '}
-                    {formatMoney(item.received, item.currency, currencyDisplay)}
-                  </p>
-                )}
-              </div>
-              <p className="shrink-0 whitespace-nowrap font-mono text-base font-bold tabular-nums text-sky-700 dark:text-sky-400 sm:text-lg">
-                {formatMoney(item.primaryAmount, item.currency, currencyDisplay)}
-              </p>
-            </button>
-          ))}
-        </div>
-      </section>
-
       {/* Compact 6-Square Summary Grid (driven by user's selected overview currency) */}
       <section
         aria-label={language === 'bn' ? 'সংক্ষিপ্ত সারসংক্ষেপ' : 'Key Metrics Summary'}
@@ -699,25 +614,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </button>
 
-        {/* Investment Receivable */}
+        {/* Total Income (replaces Invest Due) */}
         <button
           type="button"
-          onClick={() => onNavigate('investments')}
+          onClick={() => onNavigate('transactions')}
           className="flex flex-col items-start justify-between rounded-2xl border border-neutral-200 bg-white p-3.5 text-left transition-colors hover:border-emerald-300 dark:border-neutral-800 dark:bg-[#121D18] dark:hover:border-emerald-800"
         >
           <div className="flex w-full items-center justify-between gap-1">
             <span className="text-[11px] font-semibold leading-tight text-neutral-500 dark:text-neutral-400">
-              {language === 'bn' ? 'বিনিয়োগ বকেয়া' : 'Invest Due'}
+              {language === 'bn' ? 'মোট আয়' : 'Total Income'}
             </span>
-            <Wallet className="h-3.5 w-3.5 shrink-0 text-sky-700 dark:text-sky-400" />
+            <ArrowDownLeft className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
           </div>
           <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
-            <p className="break-words text-xs font-bold leading-snug text-neutral-900 dark:text-neutral-50">
-              {formatMoney(overviewMetrics.investReceivable[primarySummaryCurr] ?? 0, primarySummaryCurr, currencyDisplay)}
+            <p className="break-words text-xs font-bold leading-snug text-emerald-700 dark:text-emerald-400">
+              {formatMoney(overviewMetrics.totalIncomeByCurr[primarySummaryCurr] ?? 0, primarySummaryCurr, currencyDisplay)}
             </p>
             {secondarySummaryCurr && (
               <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
-                {formatMoney(overviewMetrics.investReceivable[secondarySummaryCurr] ?? 0, secondarySummaryCurr, currencyDisplay)}
+                {formatMoney(overviewMetrics.totalIncomeByCurr[secondarySummaryCurr] ?? 0, secondarySummaryCurr, currencyDisplay)}
               </p>
             )}
           </div>
@@ -771,7 +686,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </button>
 
-        {/* Remittance */}
+        {/* Remittance (single currency selected in Settings) */}
         <button
           type="button"
           onClick={() => onNavigate('transactions')}
@@ -780,19 +695,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="flex w-full items-center justify-between gap-1">
             <span className="text-[11px] font-semibold leading-tight text-neutral-500 dark:text-neutral-400">
               {language === 'bn'
-                ? `রেমিট্যান্স (${primarySummaryCurr})`
-                : `Remittance (${primarySummaryCurr})`}
+                ? `রেমিট্যান্স (${remitBoxData.currency})`
+                : `Remittance (${remitBoxData.currency})`}
             </span>
             <Send className="h-3.5 w-3.5 shrink-0 text-sky-700 dark:text-sky-400" />
           </div>
           <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
             <p className="break-words text-xs font-bold leading-snug text-sky-700 dark:text-sky-400">
-              {formatMoney(overviewMetrics.totalRemit, primarySummaryCurr, currencyDisplay)}
+              {formatMoney(remitBoxData.amount, remitBoxData.currency, currencyDisplay)}
             </p>
             <p className="break-words text-[10px] leading-snug text-neutral-500 dark:text-neutral-400">
-              {overviewMetrics.sabRemit > 0 || overviewMetrics.barqRemit > 0
-                ? `SAB ${Math.round(overviewMetrics.sabRemit)} · Barq ${Math.round(overviewMetrics.barqRemit)}`
-                : periodLabel}
+              {remitBoxData.mode === 'sent' && (remitBoxData.sab > 0 || remitBoxData.barq > 0)
+                ? `SAB ${Math.round(remitBoxData.sab)} · Barq ${Math.round(remitBoxData.barq)}`
+                : remitBoxData.mode === 'received' && remitBoxData.received > 0
+                  ? language === 'bn'
+                    ? `প্রাপ্ত · ${periodLabel}`
+                    : `Received · ${periodLabel}`
+                  : periodLabel}
             </p>
           </div>
         </button>

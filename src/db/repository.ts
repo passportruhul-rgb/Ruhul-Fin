@@ -36,16 +36,18 @@ const LAST_BACKUP_KEY = 'ruhul_finance_last_backup_v1';
 const LAST_BACKUP_META_KEY = 'ruhul_finance_last_backup_meta_v1';
 const AUTO_BACKUP_INTERVAL_KEY = 'ruhul_finance_auto_backup_interval_v1';
 const AUTO_BACKUP_SNAPSHOT_KEY = 'ruhul_finance_auto_backup_snapshot_v1';
-const HOME_REMIT_CURRENCIES_KEY = 'ruhul_finance_home_remit_currencies_v1';
+const HOME_REMIT_CURRENCY_KEY = 'ruhul_finance_home_remit_currencies_v1';
 export const AUTO_BACKUP_FILENAME = 'ruhul-finance-auto-backup.json';
 
-export function getHomeRemittanceCurrencies(): [string, string] | null {
+export function getHomeRemittanceCurrency(): string | null {
   try {
-    const raw = window.localStorage.getItem(HOME_REMIT_CURRENCIES_KEY);
+    const raw = window.localStorage.getItem(HOME_REMIT_CURRENCY_KEY);
     if (!raw) return null;
+    if (/^[A-Z]{3}$/.test(raw)) return raw;
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length === 2 && typeof parsed[0] === 'string' && typeof parsed[1] === 'string') {
-      return [parsed[0], parsed[1]];
+    if (typeof parsed === 'string' && /^[A-Z]{3}$/.test(parsed)) return parsed;
+    if (Array.isArray(parsed) && typeof parsed[0] === 'string' && /^[A-Z]{3}$/.test(parsed[0])) {
+      return parsed[0];
     }
     return null;
   } catch {
@@ -53,9 +55,9 @@ export function getHomeRemittanceCurrencies(): [string, string] | null {
   }
 }
 
-export function setHomeRemittanceCurrencies(pair: [string, string]): void {
+export function setHomeRemittanceCurrency(currency: string): void {
   try {
-    window.localStorage.setItem(HOME_REMIT_CURRENCIES_KEY, JSON.stringify(pair));
+    window.localStorage.setItem(HOME_REMIT_CURRENCY_KEY, currency);
   } catch {
     // Ignore storage quota errors
   }

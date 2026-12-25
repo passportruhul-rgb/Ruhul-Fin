@@ -75,8 +75,8 @@ interface SettingsViewProps {
   onUpdateBackupMeta?: (
     patch: Partial<Pick<BackupMeta, 'driveEmail' | 'driveFolder' | 'savedToDrive'>>
   ) => void;
-  homeRemitCurrencies: [Currency, Currency];
-  onChangeHomeRemitCurrencies: (pair: [Currency, Currency]) => void;
+  homeRemitCurrency: Currency;
+  onChangeHomeRemitCurrency: (curr: Currency) => void;
   onSwitchToCloud: () => void;
   onSwitchToOffline: () => void;
   userDisplayName: string;
@@ -111,8 +111,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   lastBackupMeta,
   lastBackupLocation,
   onUpdateBackupMeta,
-  homeRemitCurrencies,
-  onChangeHomeRemitCurrencies,
+  homeRemitCurrency,
+  onChangeHomeRemitCurrency,
   onSwitchToCloud,
   onSwitchToOffline,
   userDisplayName,
@@ -607,51 +607,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Two Remittance Currencies shown on Home Screen */}
+        {/* Single Remittance Currency shown in Home Screen Remittance box */}
         <div className="space-y-2 border-t border-neutral-100 pt-4 dark:border-neutral-800">
-          <p className="text-xs font-semibold text-neutral-700 dark:text-neutral-200">
+          <label
+            htmlFor="settings-remit-curr"
+            className="block text-xs font-semibold text-neutral-700 dark:text-neutral-200"
+          >
             {isBn
-              ? 'হোম স্ক্রিনে যে ২টি মুদ্রার রেমিট্যান্স দেখাবে'
-              : '2 Remittance Currencies shown on Home'}
-          </p>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="settings-remit-curr-1"
-                className="mb-1 block text-[11px] font-medium text-neutral-500 dark:text-neutral-400"
-              >
-                {isBn ? '১ম রেমিট্যান্স মুদ্রা' : '1st Remittance Currency'}
-              </label>
-              <select
-                id="settings-remit-curr-1"
-                value={homeRemitCurrencies[0]}
-                onChange={(e) =>
-                  onChangeHomeRemitCurrencies([e.target.value as Currency, homeRemitCurrencies[1]])
-                }
-                className={inputClass}
-              >
-                {renderCurrencyOptions()}
-              </select>
-            </div>
-            <div>
-              <label
-                htmlFor="settings-remit-curr-2"
-                className="mb-1 block text-[11px] font-medium text-neutral-500 dark:text-neutral-400"
-              >
-                {isBn ? '২য় রেমিট্যান্স মুদ্রা' : '2nd Remittance Currency'}
-              </label>
-              <select
-                id="settings-remit-curr-2"
-                value={homeRemitCurrencies[1]}
-                onChange={(e) =>
-                  onChangeHomeRemitCurrencies([homeRemitCurrencies[0], e.target.value as Currency])
-                }
-                className={inputClass}
-              >
-                {renderCurrencyOptions()}
-              </select>
-            </div>
-          </div>
+              ? 'হোম স্ক্রিনের রেমিট্যান্স বক্সে যে মুদ্রা দেখাবে'
+              : 'Currency shown in Home Remittance box'}
+          </label>
+          <select
+            id="settings-remit-curr"
+            value={homeRemitCurrency}
+            onChange={(e) => onChangeHomeRemitCurrency(e.target.value as Currency)}
+            className={`${inputClass} sm:max-w-xs`}
+          >
+            {renderCurrencyOptions()}
+          </select>
         </div>
 
         {/* Which accounts/banks appear in Dashboard */}
