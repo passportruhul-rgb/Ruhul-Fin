@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -42,6 +43,29 @@ interface ReportsViewProps {
 }
 
 type PeriodMode = 'all' | 'daily' | 'monthly' | 'yearly';
+
+const HIDDEN_CAT_CURRENCIES_KEY = 'ruhul_finance_hidden_cat_currencies_v1';
+
+function readHiddenCategoryCurrencies(): string[] {
+  try {
+    const raw = window.localStorage.getItem(HIDDEN_CAT_CURRENCIES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((c): c is string => typeof c === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHiddenCategoryCurrencies(list: string[]): void {
+  try {
+    window.localStorage.setItem(HIDDEN_CAT_CURRENCIES_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 const CATEGORY_COLORS = [
   '#047857',
@@ -270,15 +294,39 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const pageRef = useRef<HTMLDivElement | null>(null);
   const summaryRef = useRef<HTMLDivElement | null>(null);
   const pieChartRef = useRef<HTMLElement | null>(null);
-  const categoryRef = useRef<HTMLElement | null>(null);
+  const categoryCardRefs = useRef<Record<string, HTMLElement | null>>({});
   const accountsRef = useRef<HTMLElement | null>(null);
   const [periodMode, setPeriodMode] = useState<PeriodMode>('all');
   const [selectedDate, setSelectedDate] = useState(getTodayIso());
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthKey());
   const [selectedYear, setSelectedYear] = useState(String(new Date().getFullYear()));
-  const [chartCurrency, setChartCurrency] = useState<Currency>(defaultCurrency);
+  const [hiddenCategoryCurrencies, setHiddenCategoryCurrencies] = useState<string[]>(() =>
+    readHiddenCategoryCurrencies()
+  );
   const [accountFilter, setAccountFilter] = useState<string>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+
+  const toggleCategoryCurrency = (curr: Currency) => {
+    setHiddenCategoryCurrencies((prev) => {
+      const next = prev.includes(curr)
+        ? prev.filter((c) => c !== curr)
+        : [...prev, curr];
+      saveHiddenCategoryCurrencies(next);
+      return next;
+    });
+  };
+
+  const revealCategoryCurrency = (curr: Currency) => {
+    setHiddenCategoryCurrencies((prev) => {
+      if (!prev.includes(curr)) return prev;
+      const next = prev.filter((c) => c !== curr);
+      saveHiddenCategoryCurrencies(next);
+      return next;
+    });
+    window.setTimeout(() => {
+      categoryCardRefs.current[curr]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
+  };
 
   const periodPrefix =
     periodMode === 'all'
@@ -389,26 +437,54 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return { slices, total };
   }, [accounts, categories, filteredPeriodTxs, balances, categoryMap, language]);
 
-  const categoryBreakdown = useMemo(() => {
-    const totals = new Map<string, number>();
+  const categoryBreakdownsByCurrency = useMemo(() => {
+    const byCurr = new Map<string, Map<string, number>>();
     for (const tx of filteredPeriodTxs) {
-      if (tx.currency !== chartCurrency || !isTxCountedAsExpense(tx)) continue;
+      if (!isTxCountedAsExpense(tx) || tx.amount <= 0) continue;
+      let currTotals = byCurr.get(tx.currency);
+      if (!currTotals) {
+        currTotals = new Map<string, number>();
+        byCurr.set(tx.currency, currTotals);
+      }
       const key = tx.categoryId ?? 'uncategorized';
-      totals.set(key, (totals.get(key) ?? 0) + tx.amount);
+      currTotals.set(key, (currTotals.get(key) ?? 0) + tx.amount);
     }
-    const entries = Array.from(totals.entries())
-      .map(([catId, value]) => ({
-        name: categories.find((c) => c.id === catId)?.name ?? 'Other',
-        value,
-      }))
-      .sort((a, b) => b.value - a.value);
-    const total = entries.reduce((sum, e) => sum + e.value, 0);
-    return entries.map((e, idx) => ({
-      ...e,
-      pct: total > 0 ? Math.round((e.value / total) * 100) : 0,
-      color: CATEGORY_COLORS[idx % CATEGORY_COLORS.length],
-    }));
-  }, [filteredPeriodTxs, chartCurrency, categories]);
+
+    const orderedCurrs = Array.from(
+      new Set([
+        ...activeCurrencies.filter((c) => byCurr.has(c)),
+        ...Array.from(byCurr.keys()),
+      ])
+    );
+
+    return orderedCurrs.map((curr) => {
+      const totals = byCurr.get(curr)!;
+      const entries = Array.from(totals.entries())
+        .map(([catId, value]) => ({
+          name: categories.find((c) => c.id === catId)?.name ?? 'Other',
+          value,
+        }))
+        .sort((a, b) => b.value - a.value);
+      const total = entries.reduce((sum, e) => sum + e.value, 0);
+      return {
+        currency: curr,
+        total,
+        items: entries.map((e, idx) => ({
+          ...e,
+          pct: total > 0 ? Math.round((e.value / total) * 100) : 0,
+          color: CATEGORY_COLORS[idx % CATEGORY_COLORS.length],
+        })),
+      };
+    });
+  }, [filteredPeriodTxs, activeCurrencies, categories]);
+
+  const visibleCategoryBreakdowns = useMemo(
+    () =>
+      categoryBreakdownsByCurrency.filter(
+        (group) => !hiddenCategoryCurrencies.includes(group.currency)
+      ),
+    [categoryBreakdownsByCurrency, hiddenCategoryCurrencies]
+  );
 
   const years = useMemo(() => {
     const current = new Date().getFullYear();
@@ -569,9 +645,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </h2>
               <button
                 type="button"
-                onClick={() => setChartCurrency(curr)}
-                className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                  chartCurrency === curr
+                onClick={() => revealCategoryCurrency(curr)}
+                className={`shrink-0 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  !hiddenCategoryCurrencies.includes(curr)
                     ? isBdt
                       ? 'bg-white/20 text-white'
                       : 'bg-emerald-700 text-white dark:bg-emerald-600'
@@ -580,9 +656,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       : 'text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/60'
                 }`}
               >
-                {chartCurrency === curr
-                  ? language === 'bn' ? 'চার্টে দেখছে' : 'Viewing Charts'
-                  : language === 'bn' ? 'চার্ট দেখুন' : 'Show Charts'}
+                {hiddenCategoryCurrencies.includes(curr) ? (
+                  <>
+                    <Eye className="h-3 w-3" />
+                    <span>{language === 'bn' ? 'আন-হাইড' : 'Unhide'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3 w-3" />
+                    <span>{language === 'bn' ? 'ক্যাটাগরি' : 'Categories'}</span>
+                  </>
+                )}
               </button>
             </div>
             {isBdt ? (
@@ -701,76 +785,166 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         )}
       </section>
 
-      {/* Remaining analytics grid */}
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-
-        {/* Category-wise Expense Chart */}
-        <section ref={categoryRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
-              {t.reports.categoryExpenses} ({chartCurrency})
+      {/* Category-wise Expense Charts (all currencies with expenses + persistent hide/unhide) */}
+      <div className="space-y-4">
+        <div
+          data-export-ignore="true"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-neutral-200 bg-white px-4 py-3 dark:border-neutral-800 dark:bg-[#121D18]"
+        >
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-neutral-900 dark:text-neutral-50">
+              {t.reports.categoryExpenses}
             </h3>
-            <ExportMediaButtons
-              targetRef={categoryRef}
-              filenameBase={`ruhul-finance-categories-${chartCurrency}-${periodFileSlug}`}
-              title={`${t.reports.categoryExpenses} (${chartCurrency})`}
-              isDark={isDark}
-              isBengali={language === 'bn'}
-              compact
-              onNotify={onNotify}
-            />
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+              {language === 'bn'
+                ? 'চোখের আইকনে ক্লিক করে যেকোনো কারেন্সি হাইড বা আন-হাইড করুন — পরিবর্তন স্থায়ীভাবে সেভ থাকবে।'
+                : 'Tap the eye icon to hide or unhide any currency — your preference stays saved.'}
+            </p>
           </div>
 
-          {categoryBreakdown.length === 0 ? (
-            <p className="py-16 text-center text-sm text-neutral-500 dark:text-neutral-400">
-              {t.reports.noChartData}
-            </p>
-          ) : (
-            <div className="space-y-4">
-              <div className="h-[200px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={categoryBreakdown}
-                    layout="vertical"
-                    margin={{ top: 0, right: 16, left: 0, bottom: 0 }}
+          {categoryBreakdownsByCurrency.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {categoryBreakdownsByCurrency.map(({ currency: curr }) => {
+                const isHidden = hiddenCategoryCurrencies.includes(curr);
+                return (
+                  <button
+                    key={curr}
+                    type="button"
+                    onClick={() => toggleCategoryCurrency(curr)}
+                    aria-pressed={!isHidden}
+                    title={
+                      isHidden
+                        ? language === 'bn'
+                          ? `${curr} আন-হাইড করুন`
+                          : `Unhide ${curr}`
+                        : language === 'bn'
+                          ? `${curr} হাইড করুন`
+                          : `Hide ${curr}`
+                    }
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      isHidden
+                        ? 'border-neutral-200 bg-neutral-100 text-neutral-500 hover:bg-neutral-200/70 dark:border-neutral-700 dark:bg-neutral-800/70 dark:text-neutral-400'
+                        : 'border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-800 dark:border-emerald-600 dark:bg-emerald-600'
+                    }`}
                   >
-                    <XAxis type="number" hide />
-                    <YAxis
-                      type="category"
-                      dataKey="name"
-                      width={120}
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <Tooltip
-                      formatter={(value) => formatMoney(Number(value), chartCurrency, currencyDisplay)}
-                      contentStyle={{ borderRadius: '12px', fontSize: '12px' }}
-                    />
-                    <Bar dataKey="value" radius={[0, 6, 6, 0]} maxBarSize={22}>
-                      {categoryBreakdown.map((entry) => (
-                        <Cell key={entry.name} fill={entry.color} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-
-              <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                {categoryBreakdown.map((item) => (
-                  <div key={item.name} className="flex items-start justify-between gap-3 py-2.5 text-sm">
-                    <span className="min-w-0 flex-1 break-words leading-snug text-neutral-700 dark:text-neutral-300">
-                      {item.name} · <span className="whitespace-nowrap text-xs text-neutral-400">{item.pct}%</span>
-                    </span>
-                    <span className="shrink-0 whitespace-nowrap font-mono text-sm font-semibold leading-snug tabular-nums text-neutral-900 dark:text-neutral-100">
-                      {formatMoney(item.value, chartCurrency, currencyDisplay)}
-                    </span>
-                  </div>
-                ))}
-              </div>
+                    {isHidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    <span className={isHidden ? 'line-through' : ''}>{curr}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
-        </section>
+        </div>
+
+        {categoryBreakdownsByCurrency.length === 0 ? (
+          <section className="rounded-2xl border border-neutral-200 bg-white p-8 text-center text-sm text-neutral-500 dark:border-neutral-800 dark:bg-[#121D18] dark:text-neutral-400">
+            {t.reports.noChartData}
+          </section>
+        ) : visibleCategoryBreakdowns.length === 0 ? (
+          <section className="rounded-2xl border border-neutral-200 bg-white p-8 text-center text-sm text-neutral-500 dark:border-neutral-800 dark:bg-[#121D18] dark:text-neutral-400">
+            {language === 'bn'
+              ? 'সব কারেন্সি এখন হাইড করা আছে। দেখতে উপরের চোখের আইকনে ক্লিক করে আন-হাইড করুন।'
+              : 'All currencies are hidden. Tap an eye button above to unhide any currency.'}
+          </section>
+        ) : (
+          <div
+            className={`grid grid-cols-1 gap-6 ${
+              visibleCategoryBreakdowns.length >= 2 ? 'xl:grid-cols-2' : ''
+            }`}
+          >
+            {visibleCategoryBreakdowns.map(({ currency: curr, items }) => (
+              <section
+                key={curr}
+                ref={(el) => {
+                  categoryCardRefs.current[curr] = el;
+                }}
+                className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]"
+              >
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <h3 className="truncate text-base font-semibold text-neutral-900 dark:text-neutral-50">
+                      {t.reports.categoryExpenses} ({curr})
+                    </h3>
+                    <button
+                      data-export-ignore="true"
+                      type="button"
+                      onClick={() => toggleCategoryCurrency(curr)}
+                      aria-label={
+                        language === 'bn' ? `${curr} হাইড করুন` : `Hide ${curr}`
+                      }
+                      title={
+                        language === 'bn' ? `${curr} হাইড করুন` : `Hide ${curr}`
+                      }
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                    >
+                      <EyeOff className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <ExportMediaButtons
+                    getTargetElement={() => categoryCardRefs.current[curr] ?? null}
+                    filenameBase={`ruhul-finance-categories-${curr}-${periodFileSlug}`}
+                    title={`${t.reports.categoryExpenses} (${curr})`}
+                    isDark={isDark}
+                    isBengali={language === 'bn'}
+                    compact
+                    onNotify={onNotify}
+                  />
+                </div>
+
+                <div className="space-y-4">
+                  <div
+                    className="w-full"
+                    style={{ height: `${Math.max(180, Math.min(340, items.length * 42))}px` }}
+                  >
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={items}
+                        layout="vertical"
+                        margin={{ top: 0, right: 16, left: 0, bottom: 0 }}
+                      >
+                        <XAxis type="number" hide />
+                        <YAxis
+                          type="category"
+                          dataKey="name"
+                          width={120}
+                          tick={{ fontSize: 11, fill: '#64748b' }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip
+                          formatter={(value) => formatMoney(Number(value), curr, currencyDisplay)}
+                          contentStyle={{ borderRadius: '12px', fontSize: '12px' }}
+                        />
+                        <Bar dataKey="value" radius={[0, 6, 6, 0]} maxBarSize={22}>
+                          {items.map((entry) => (
+                            <Cell key={entry.name} fill={entry.color} />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+
+                  <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                    {items.map((item) => (
+                      <div key={item.name} className="flex items-start justify-between gap-3 py-2.5 text-sm">
+                        <span className="min-w-0 flex-1 break-words leading-snug text-neutral-700 dark:text-neutral-300">
+                          {item.name} · <span className="whitespace-nowrap text-xs text-neutral-400">{item.pct}%</span>
+                        </span>
+                        <span className="shrink-0 whitespace-nowrap font-mono text-sm font-semibold leading-snug tabular-nums text-neutral-900 dark:text-neutral-100">
+                          {formatMoney(item.value, curr, currencyDisplay)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Account-wise balances */}
+      <div className="grid grid-cols-1 gap-6">
 
         {/* Account-wise balances */}
         <section ref={accountsRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">

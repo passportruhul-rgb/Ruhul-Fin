@@ -5,12 +5,15 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Pencil,
   Plus,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   Account,
+  Currency,
   CurrencyDisplay,
   Language,
   Loan,
@@ -26,7 +29,7 @@ import {
 } from '../utils/finance';
 import { ExportMediaButtons } from './ExportMediaButtons';
 import { sanitizeFilenamePart } from '../utils/exportMedia';
-import { getActiveCurrencies } from '../utils/currencies';
+import { getActiveCurrencies, getCurrencyName } from '../utils/currencies';
 
 interface LoansViewProps {
   loans: Loan[];
@@ -37,6 +40,10 @@ interface LoansViewProps {
   currencyDisplay: CurrencyDisplay;
   t: Translations;
   onOpenUnifiedAdd: (mode: UnifiedEntryMode, refId?: string) => void;
+  onUpdateLoan: (
+    updated: Omit<Loan, 'id' | 'repayments' | 'createdAt' | 'updatedAt'>,
+    loanId: string
+  ) => void;
   onDeleteLoan: (loan: Loan) => void;
   onDeleteRepayment: (loanId: string, repaymentId: string) => void;
   onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
@@ -51,6 +58,7 @@ export const LoansView: React.FC<LoansViewProps> = ({
   currencyDisplay,
   t,
   onOpenUnifiedAdd,
+  onUpdateLoan,
   onDeleteLoan,
   onDeleteRepayment,
   onNotify,
@@ -62,6 +70,90 @@ export const LoansView: React.FC<LoansViewProps> = ({
   const [expandedId, setExpandedId] = useState<string | null>(loans[0]?.id ?? null);
   const [filterDir, setFilterDir] = useState<'all' | LoanDirection>('all');
   const [search, setSearch] = useState('');
+
+  // Loan edit modal state
+  const [editingLoan, setEditingLoan] = useState<Loan | null>(null);
+  const [editCounterparty, setEditCounterparty] = useState('');
+  const [editDirection, setEditDirection] = useState<LoanDirection>('given');
+  const [editCurrency, setEditCurrency] = useState<Currency>('SAR');
+  const [editAmount, setEditAmount] = useState('');
+  const [editDate, setEditDate] = useState('');
+  const [editDueDate, setEditDueDate] = useState('');
+  const [editAccountId, setEditAccountId] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editError, setEditError] = useState('');
+
+  const allCurrencies = useMemo(
+    () => getActiveCurrencies({ accounts, loans }),
+    [accounts, loans]
+  );
+
+  const editMatchingAccounts = useMemo(
+    () => accounts.filter((a) => a.currency === editCurrency),
+    [accounts, editCurrency]
+  );
+
+  const openEditLoan = (loan: Loan) => {
+    setEditingLoan(loan);
+    setEditCounterparty(loan.counterparty);
+    setEditDirection(loan.direction);
+    setEditCurrency(loan.currency);
+    setEditAmount(String(loan.amount));
+    setEditDate(loan.date);
+    setEditDueDate(loan.dueDate ?? '');
+    setEditAccountId(loan.accountId ?? accounts.find((a) => a.currency === loan.currency)?.id ?? '');
+    setEditNotes(loan.notes ?? '');
+    setEditError('');
+  };
+
+  const closeEditLoan = () => {
+    setEditingLoan(null);
+    setEditError('');
+  };
+
+  const handleSubmitEditLoan = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingLoan) return;
+    const trimmedName = editCounterparty.trim();
+    if (!trimmedName) {
+      setEditError(isBn ? 'ব্যক্তি বা প্রতিষ্ঠানের নাম লিখুন।' : 'Please enter a person or lender name.');
+      return;
+    }
+    const parsedAmount = Number(editAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setEditError(t.form.requiredAmountError);
+      return;
+    }
+    const rounded = Math.round(parsedAmount * 100) / 100;
+    const paidTotal = editingLoan.repayments.reduce((sum, r) => sum + r.amount, 0);
+    if (rounded < paidTotal - 0.001) {
+      setEditError(
+        isBn
+          ? `মোট পরিশোধ (${formatMoney(paidTotal, editCurrency, currencyDisplay)}) এর চেয়ে কম পরিমাণ দেওয়া যাবে না।`
+          : `Amount cannot be less than already repaid (${formatMoney(paidTotal, editCurrency, currencyDisplay)}).`
+      );
+      return;
+    }
+    const validAccountId =
+      editMatchingAccounts.some((a) => a.id === editAccountId)
+        ? editAccountId
+        : editMatchingAccounts[0]?.id || undefined;
+
+    onUpdateLoan(
+      {
+        counterparty: trimmedName,
+        direction: editDirection,
+        currency: editCurrency,
+        amount: rounded,
+        date: editDate || editingLoan.date,
+        dueDate: editDueDate || undefined,
+        accountId: validAccountId,
+        notes: editNotes.trim() || undefined,
+      },
+      editingLoan.id
+    );
+    closeEditLoan();
+  };
 
   const accountNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -399,6 +491,15 @@ export const LoansView: React.FC<LoansViewProps> = ({
                     />
                     <button
                       type="button"
+                      onClick={() => openEditLoan(loan)}
+                      aria-label={t.actions.edit}
+                      title={t.actions.edit}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/60 dark:hover:text-emerald-400"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => onDeleteLoan(loan)}
                       aria-label={t.actions.delete}
                       className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
@@ -489,6 +590,250 @@ export const LoansView: React.FC<LoansViewProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Edit Loan Modal */}
+      {editingLoan && (
+        <div
+          data-export-ignore="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={closeEditLoan}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-loan-title"
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-neutral-200 bg-white p-5 shadow-xl dark:border-neutral-800 dark:bg-[#121D18] sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h2
+                  id="edit-loan-title"
+                  className="text-lg font-bold text-neutral-900 dark:text-neutral-50"
+                >
+                  {isBn ? 'লোন এডিট করুন' : 'Edit Loan'}
+                </h2>
+                <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+                  {editingLoan.counterparty} · {formatMoney(editingLoan.amount, editingLoan.currency, currencyDisplay)} · {formatDisplayDate(editingLoan.date)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeEditLoan}
+                aria-label={t.actions.cancel}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitEditLoan} className="space-y-4">
+              {/* Direction */}
+              <div>
+                <p className="mb-1.5 text-xs font-semibold text-neutral-600 dark:text-neutral-300">
+                  {isBn ? 'লোনের ধরন' : 'Loan Direction'}
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800">
+                  {(['given', 'taken'] as const).map((dir) => (
+                    <button
+                      key={dir}
+                      type="button"
+                      disabled={editingLoan.repayments.length > 0 && dir !== editingLoan.direction}
+                      onClick={() => setEditDirection(dir)}
+                      className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${
+                        editDirection === dir
+                          ? dir === 'given'
+                            ? 'bg-emerald-700 text-white dark:bg-emerald-600'
+                            : 'bg-amber-600 text-white dark:bg-amber-500'
+                          : 'text-neutral-600 dark:text-neutral-300'
+                      }`}
+                    >
+                      {dir === 'given' ? t.loans.given : t.loans.taken}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Counterparty */}
+              <div>
+                <label
+                  htmlFor="edit-loan-counterparty"
+                  className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300"
+                >
+                  {t.loans.counterparty}
+                </label>
+                <input
+                  id="edit-loan-counterparty"
+                  type="text"
+                  value={editCounterparty}
+                  onChange={(e) => setEditCounterparty(e.target.value)}
+                  className="min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3.5 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+                  required
+                />
+              </div>
+
+              {/* Currency + Amount */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="edit-loan-currency"
+                    className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300"
+                  >
+                    {t.form.currency}
+                  </label>
+                  <select
+                    id="edit-loan-currency"
+                    value={editCurrency}
+                    disabled={editingLoan.repayments.length > 0}
+                    onChange={(e) => {
+                      const nextCurr = e.target.value as Currency;
+                      setEditCurrency(nextCurr);
+                      const firstAcc = accounts.find((a) => a.currency === nextCurr);
+                      setEditAccountId(firstAcc?.id ?? '');
+                    }}
+                    className="min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none focus:border-emerald-600 disabled:opacity-60 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+                  >
+                    {allCurrencies.map((curr) => (
+                      <option key={curr} value={curr}>
+                        {curr} — {getCurrencyName(curr, language)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-loan-amount"
+                    className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300"
+                  >
+                    {t.loans.loanAmount} ({editCurrency})
+                  </label>
+                  <input
+                    id="edit-loan-amount"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    inputMode="decimal"
+                    value={editAmount}
+                    onChange={(e) => setEditAmount(e.target.value)}
+                    className="min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3.5 font-mono text-sm font-semibold tabular-nums text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+                    required
+                  />
+                </div>
+              </div>
+
+              {/* Date + Due date */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="edit-loan-date"
+                    className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300"
+                  >
+                    {t.form.date}
+                  </label>
+                  <input
+                    id="edit-loan-date"
+                    type="date"
+                    value={editDate}
+                    onChange={(e) => setEditDate(e.target.value)}
+                    className="min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3 font-mono text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+                    required
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="edit-loan-due"
+                    className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300"
+                  >
+                    {t.loans.dueDate}
+                  </label>
+                  <input
+                    id="edit-loan-due"
+                    type="date"
+                    value={editDueDate}
+                    onChange={(e) => setEditDueDate(e.target.value)}
+                    className="min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3 font-mono text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+                  />
+                </div>
+              </div>
+
+              {/* Account */}
+              {editMatchingAccounts.length > 0 && (
+                <div>
+                  <label
+                    htmlFor="edit-loan-account"
+                    className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300"
+                  >
+                    {isBn ? `একাউন্ট (${editCurrency})` : `Account (${editCurrency})`}
+                  </label>
+                  <select
+                    id="edit-loan-account"
+                    value={editAccountId}
+                    onChange={(e) => setEditAccountId(e.target.value)}
+                    className="min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+                  >
+                    {editMatchingAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} ({acc.currency})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Notes */}
+              <div>
+                <label
+                  htmlFor="edit-loan-notes"
+                  className="mb-1.5 block text-xs font-semibold text-neutral-600 dark:text-neutral-300"
+                >
+                  {t.form.notes}
+                </label>
+                <textarea
+                  id="edit-loan-notes"
+                  rows={2}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  className="w-full rounded-xl border border-neutral-200 bg-white px-3.5 py-2.5 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+                  placeholder={isBn ? 'ঐচ্ছিক নোট বা শর্ত' : 'Optional notes'}
+                />
+              </div>
+
+              {(linkedTxsByLoan.get(editingLoan.id) ?? []).filter(
+                (tx) => tx.refAction === 'loan_given' || tx.refAction === 'loan_taken'
+              ).length > 1 && (
+                <p className="rounded-xl bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                  {isBn
+                    ? 'এই লোনে একাধিকবার মূল টাকা যোগ করা হয়েছে। নাম ও তথ্য আপডেট হবে, তবে নির্দিষ্ট কোনো এন্ট্রির টাকা বদলাতে হলে হিস্টোরি পেজ থেকে এডিট করুন।'
+                    : 'This loan has multiple principal entries. Name and details update here; to change an individual entry amount, edit it from History.'}
+                </p>
+              )}
+
+              {editError && (
+                <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                  {editError}
+                </p>
+              )}
+
+              <div className="flex items-center gap-2.5 pt-1">
+                <button
+                  type="submit"
+                  className="min-h-[44px] flex-1 rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
+                >
+                  {t.actions.update}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeEditLoan}
+                  className="min-h-[44px] rounded-xl border border-neutral-200 px-4 text-sm font-medium text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                >
+                  {t.actions.cancel}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

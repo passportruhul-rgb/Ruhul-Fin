@@ -31,12 +31,14 @@ import {
 import {
   AutoBackupInterval,
   BackupExportResult,
+  BackupMeta,
   clearCachedCloudDatabase,
   exportBackupFile,
   exportDatabaseToJson,
   generateId,
   getAutoBackupInterval,
   getLastBackupAt,
+  getLastBackupMeta,
   getStorageMode,
   isAutoBackupDue,
   loadOfflineDatabase,
@@ -44,6 +46,7 @@ import {
   readCachedCloudDatabase,
   saveAutoBackupRewrite,
   saveDatabase,
+  saveLastBackupMeta,
   saveOfflineDatabase,
   setAutoBackupInterval,
   setLastBackupAt,
@@ -135,6 +138,9 @@ export default function App() {
   const [userDisplayName, setUserDisplayName] = useState('');
   const [cloudLoading, setCloudLoading] = useState(false);
   const [lastBackupAt, setLastBackupAtState] = useState<string | null>(() => getLastBackupAt());
+  const [lastBackupMeta, setLastBackupMetaState] = useState<BackupMeta | null>(() =>
+    getLastBackupMeta()
+  );
   const [lastBackupExport, setLastBackupExport] = useState<BackupExportResult | null>(null);
   const [autoBackupInterval, setAutoBackupIntervalState] = useState<AutoBackupInterval>(() =>
     getAutoBackupInterval()
@@ -283,6 +289,17 @@ export default function App() {
         setLastBackupAt(now);
         setLastBackupAtState(now);
         setLastBackupExport(result);
+        const nextMeta: BackupMeta = {
+          location: result.location,
+          folder: result.folder,
+          filename: result.filename,
+          target: 'auto',
+          savedToDrive: lastBackupMeta?.savedToDrive,
+          driveEmail: lastBackupMeta?.driveEmail,
+          driveFolder: lastBackupMeta?.driveFolder,
+        };
+        saveLastBackupMeta(nextMeta);
+        setLastBackupMetaState(nextMeta);
         notify(
           db.settings.language === 'bn'
             ? `অটো ব্যাকাপ আপডেট হয়েছে: ${result.filename}`
@@ -1048,7 +1065,89 @@ export default function App() {
     });
   };
 
-  // Loans & Investments CRUD (created/updated via unified single-entry form)
+  // Loans & Investments CRUD
+  const handleUpdateLoan = (
+    payload: Omit<Loan, 'id' | 'repayments' | 'createdAt' | 'updatedAt'>,
+    loanId: string
+  ) => {
+    if (!canOperate) return;
+    const existing = db.loans.find((l) => l.id === loanId);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    const updatedLoan: Loan = {
+      ...existing,
+      ...payload,
+      updatedAt: now,
+    };
+
+    const linkedPrincipalTxs = db.transactions.filter(
+      (tx) =>
+        tx.refType === 'loan' &&
+        tx.refId === loanId &&
+        (tx.refAction === 'loan_given' || tx.refAction === 'loan_taken')
+    );
+    const updatedTxsToSync: Transaction[] = [];
+
+    let nextTransactions = db.transactions;
+    if (linkedPrincipalTxs.length === 1) {
+      const targetTx = linkedPrincipalTxs[0];
+      const isGiven = payload.direction === 'given';
+      const defaultOldDesc =
+        existing.direction === 'given'
+          ? `Loan given to ${existing.counterparty}`
+          : `Loan taken from ${existing.counterparty}`;
+      const nextDesc =
+        targetTx.description === defaultOldDesc
+          ? isGiven
+            ? `Loan given to ${payload.counterparty}`
+            : `Loan taken from ${payload.counterparty}`
+          : targetTx.description;
+      const syncedTx: Transaction = {
+        ...targetTx,
+        type: isGiven ? 'expense' : 'income',
+        date: payload.date,
+        currency: payload.currency,
+        accountId: payload.accountId ?? targetTx.accountId,
+        amount: payload.amount,
+        description: nextDesc,
+        notes: payload.notes,
+        refAction: isGiven ? 'loan_given' : 'loan_taken',
+        refName: payload.counterparty,
+        updatedAt: now,
+      };
+      updatedTxsToSync.push(syncedTx);
+      nextTransactions = db.transactions.map((tx) => (tx.id === targetTx.id ? syncedTx : tx));
+    } else if (existing.counterparty !== payload.counterparty) {
+      nextTransactions = db.transactions.map((tx) => {
+        if (tx.refType === 'loan' && tx.refId === loanId) {
+          const syncedTx: Transaction = { ...tx, refName: payload.counterparty, updatedAt: now };
+          updatedTxsToSync.push(syncedTx);
+          return syncedTx;
+        }
+        return tx;
+      });
+    }
+
+    setDb((prev) => ({
+      ...prev,
+      loans: prev.loans.map((item) => (item.id === loanId ? updatedLoan : item)),
+      transactions: nextTransactions,
+    }));
+
+    if (syncUser) {
+      void saveLoanToCloud(syncUser.uid, updatedLoan);
+      for (const tx of updatedTxsToSync) {
+        void saveTransactionToCloud(syncUser.uid, tx);
+      }
+    }
+    notify(
+      db.settings.language === 'bn'
+        ? `"${updatedLoan.counterparty}"-এর লোন তথ্য আপডেট হয়েছে।`
+        : `Loan updated for "${updatedLoan.counterparty}".`,
+      'success'
+    );
+  };
+
   const handleDeleteLoan = (loan: Loan) => {
     if (!canOperate) return;
     setPendingConfirm({
@@ -1149,10 +1248,23 @@ export default function App() {
       setLastBackupAt(now);
       setLastBackupAtState(now);
       setLastBackupExport(result);
+      const nextMeta: BackupMeta = {
+        location: result.location,
+        folder: result.folder,
+        filename: result.filename,
+        target: result.shared ? 'drive' : 'phone',
+        savedToDrive: result.shared || lastBackupMeta?.savedToDrive,
+        driveEmail:
+          (result.shared ? user?.email || lastBackupMeta?.driveEmail : lastBackupMeta?.driveEmail) ||
+          undefined,
+        driveFolder: lastBackupMeta?.driveFolder,
+      };
+      saveLastBackupMeta(nextMeta);
+      setLastBackupMetaState(nextMeta);
       notify(
         db.settings.language === 'bn'
-          ? `ব্যাকাপ সেভ হয়েছে: ${result.location}`
-          : `Backup saved to ${result.location}`,
+          ? `ব্যাকাপ সেভ হয়েছে: ${result.folder}`
+          : `Backup saved to ${result.folder}`,
         'success'
       );
     } catch (err) {
@@ -1187,10 +1299,21 @@ export default function App() {
       setLastBackupAt(now);
       setLastBackupAtState(now);
       setLastBackupExport(result);
+      const nextMeta: BackupMeta = {
+        location: result.location,
+        folder: result.folder,
+        filename: result.filename,
+        target: 'auto',
+        savedToDrive: lastBackupMeta?.savedToDrive,
+        driveEmail: lastBackupMeta?.driveEmail,
+        driveFolder: lastBackupMeta?.driveFolder,
+      };
+      saveLastBackupMeta(nextMeta);
+      setLastBackupMetaState(nextMeta);
       notify(
         db.settings.language === 'bn'
-          ? `অটো ব্যাকাপ ফাইল আপডেট হয়েছে: ${result.location}`
-          : `Auto-backup updated: ${result.location}`,
+          ? `অটো ব্যাকাপ ফাইল আপডেট হয়েছে: ${result.folder}`
+          : `Auto-backup updated: ${result.folder}`,
         'success'
       );
     } catch (err) {
@@ -1201,7 +1324,19 @@ export default function App() {
   const handleShareLastBackup = async () => {
     if (!lastBackupExport) return;
     const ok = await shareBackupFile(lastBackupExport);
-    if (!ok && !lastBackupExport.isNative) {
+    if (ok) {
+      const nextMeta: BackupMeta = {
+        location: lastBackupExport.location,
+        folder: lastBackupExport.folder,
+        filename: lastBackupExport.filename,
+        target: 'drive',
+        savedToDrive: true,
+        driveEmail: lastBackupMeta?.driveEmail || user?.email || undefined,
+        driveFolder: lastBackupMeta?.driveFolder || 'My Drive',
+      };
+      saveLastBackupMeta(nextMeta);
+      setLastBackupMetaState(nextMeta);
+    } else if (!lastBackupExport.isNative) {
       notify(
         db.settings.language === 'bn'
           ? 'ফাইলটি আপনার Downloads ফোল্ডারে আছে—Google Drive অ্যাপ খুলে আপলোড করুন।'
@@ -1209,6 +1344,21 @@ export default function App() {
         'info'
       );
     }
+  };
+
+  const handleUpdateBackupMeta = (patch: Partial<Pick<BackupMeta, 'driveEmail' | 'driveFolder' | 'savedToDrive'>>) => {
+    const base: BackupMeta = lastBackupMeta ?? {
+      location: lastBackupExport?.location ?? '',
+      folder: lastBackupExport?.folder ?? 'Phone / Browser Downloads',
+      filename: lastBackupExport?.filename ?? '',
+      target: patch.savedToDrive ? 'drive' : 'phone',
+    };
+    const next: BackupMeta = {
+      ...base,
+      ...patch,
+    };
+    saveLastBackupMeta(next);
+    setLastBackupMetaState(next);
   };
 
   const handleImportJson = (jsonText: string) => {
@@ -1649,6 +1799,7 @@ export default function App() {
                   currencyDisplay={db.settings.currencyDisplay}
                   t={t}
                   onOpenUnifiedAdd={handleOpenUnifiedAdd}
+                  onUpdateLoan={handleUpdateLoan}
                   onDeleteLoan={handleDeleteLoan}
                   onDeleteRepayment={handleDeleteRepayment}
                   onNotify={notify}
@@ -1709,7 +1860,9 @@ export default function App() {
                   onChangeAutoBackupInterval={handleChangeAutoBackupInterval}
                   onRunAutoBackupNow={handleRunAutoBackupNow}
                   lastBackupAt={lastBackupAt}
-                  lastBackupLocation={lastBackupExport?.location ?? null}
+                  lastBackupMeta={lastBackupMeta}
+                  lastBackupLocation={lastBackupMeta?.location ?? lastBackupExport?.location ?? null}
+                  onUpdateBackupMeta={handleUpdateBackupMeta}
                   onSwitchToCloud={handleSwitchToCloud}
                   onSwitchToOffline={handleEnterOfflineMode}
                   userDisplayName={userDisplayName || user?.displayName || 'User'}

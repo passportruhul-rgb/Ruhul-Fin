@@ -1,9 +1,12 @@
 import React, { useRef, useState } from 'react';
 import {
+  Check,
   Cloud,
   Download,
+  Folder,
   KeyRound,
   LogOut,
+  Mail,
   MapPin,
   Moon,
   Pencil,
@@ -16,8 +19,9 @@ import {
   Sun,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
-import { AutoBackupInterval, getNextAutoBackupAt, StorageMode } from '../db/repository';
+import { AutoBackupInterval, BackupMeta, getNextAutoBackupAt, StorageMode } from '../db/repository';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
   Account,
@@ -66,7 +70,11 @@ interface SettingsViewProps {
   onChangeAutoBackupInterval: (interval: AutoBackupInterval) => void;
   onRunAutoBackupNow: () => void | Promise<void>;
   lastBackupAt: string | null;
+  lastBackupMeta?: BackupMeta | null;
   lastBackupLocation?: string | null;
+  onUpdateBackupMeta?: (
+    patch: Partial<Pick<BackupMeta, 'driveEmail' | 'driveFolder' | 'savedToDrive'>>
+  ) => void;
   onSwitchToCloud: () => void;
   onSwitchToOffline: () => void;
   userDisplayName: string;
@@ -98,7 +106,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onChangeAutoBackupInterval,
   onRunAutoBackupNow,
   lastBackupAt,
+  lastBackupMeta,
   lastBackupLocation,
+  onUpdateBackupMeta,
   onSwitchToCloud,
   onSwitchToOffline,
   userDisplayName,
@@ -122,6 +132,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [catName, setCatName] = useState('');
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const [addOverviewCurr, setAddOverviewCurr] = useState<Currency>('USD');
+  const [editingBackupInfo, setEditingBackupInfo] = useState(false);
+  const [draftDriveEmail, setDraftDriveEmail] = useState('');
+  const [draftDriveFolder, setDraftDriveFolder] = useState('');
 
   const isBn = settings.language === 'bn';
   const groupedCurrencies = getGroupedCurrencies();
@@ -892,27 +905,137 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               ? 'ব্যাকাপ বাটনে চাপলে ফোনে ফাইল সেভ হবে এবং শেয়ার মেনু থেকে সরাসরি Google Drive-এ রাখতে পারবেন। পরে নতুন ফোনে বা অ্যাপ আবার ইনস্টল করে সেই ফাইলটি বেছে নিলেই আগের সব হিসাব ফিরে আসবে।'
               : 'Tap Backup to save a JSON file on your phone and share it straight to Google Drive. Restore that file anytime on any device or after reinstalling to continue your exact records.'}
           </p>
-          <div className="mt-3 rounded-xl bg-neutral-50 px-3.5 py-2.5 text-xs text-neutral-600 dark:bg-[#0D1612] dark:text-neutral-300">
-            <span className="font-semibold">
-              {settings.language === 'bn' ? 'সর্বশেষ ব্যাকাপ: ' : 'Last Backup: '}
-            </span>
-            {lastBackupAt ? (
-              <span>
-                {new Date(lastBackupAt).toLocaleString(
-                  settings.language === 'bn' ? 'bn-BD' : 'en-US',
-                  { dateStyle: 'medium', timeStyle: 'short' }
+          <div className="mt-3 space-y-2 rounded-xl bg-neutral-50 px-3.5 py-3 text-xs text-neutral-600 dark:bg-[#0D1612] dark:text-neutral-300">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="font-semibold">
+                  {settings.language === 'bn' ? 'সর্বশেষ ব্যাকাপ: ' : 'Last Backup: '}
+                </span>
+                {lastBackupAt ? (
+                  <span>
+                    {new Date(lastBackupAt).toLocaleString(
+                      settings.language === 'bn' ? 'bn-BD' : 'en-US',
+                      { dateStyle: 'medium', timeStyle: 'short' }
+                    )}
+                  </span>
+                ) : (
+                  <span className="text-neutral-500 dark:text-neutral-400">
+                    {settings.language === 'bn' ? 'এখনো ব্যাকাপ নেওয়া হয়নি' : 'Not backed up yet'}
+                  </span>
                 )}
-              </span>
-            ) : (
-              <span className="text-neutral-500 dark:text-neutral-400">
-                {settings.language === 'bn' ? 'এখনো ব্যাকাপ নেওয়া হয়নি' : 'Not backed up yet'}
-              </span>
+              </div>
+
+              {onUpdateBackupMeta && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (editingBackupInfo) {
+                      setEditingBackupInfo(false);
+                    } else {
+                      setDraftDriveEmail(lastBackupMeta?.driveEmail ?? userEmail ?? '');
+                      setDraftDriveFolder(lastBackupMeta?.driveFolder ?? 'My Drive');
+                      setEditingBackupInfo(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100/60 dark:text-emerald-400 dark:hover:bg-emerald-950/60"
+                >
+                  {editingBackupInfo ? (
+                    <>
+                      <X className="h-3 w-3" />
+                      <span>{settings.language === 'bn' ? 'বন্ধ' : 'Close'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pencil className="h-3 w-3" />
+                      <span>
+                        {settings.language === 'bn' ? 'ড্রাইভ তথ্য' : 'Drive Info'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {(lastBackupMeta?.folder || lastBackupLocation) && (
+              <div className="flex items-start gap-2 border-t border-neutral-200/70 pt-2 dark:border-neutral-800">
+                <Folder className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="break-words text-[11px] font-medium leading-snug text-emerald-800 dark:text-emerald-300">
+                    <span className="font-semibold">
+                      {settings.language === 'bn' ? 'ফোল্ডার: ' : 'Folder: '}
+                    </span>
+                    {lastBackupMeta?.folder || lastBackupLocation}
+                  </p>
+                  {lastBackupMeta?.filename && (
+                    <p className="break-all font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
+                      {lastBackupMeta.filename}
+                    </p>
+                  )}
+                </div>
+              </div>
             )}
-            {lastBackupLocation && (
-              <p className="mt-1 truncate text-[11px] text-emerald-700 dark:text-emerald-400">
-                {settings.language === 'bn' ? 'সেভ লোকেশন: ' : 'Saved to: '}
-                {lastBackupLocation}
-              </p>
+
+            {(lastBackupMeta?.savedToDrive || lastBackupMeta?.driveEmail) && (
+              <div className="flex items-start gap-2 border-t border-neutral-200/70 pt-2 dark:border-neutral-800">
+                <Mail className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-700 dark:text-sky-400" />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="break-words text-[11px] leading-snug text-sky-800 dark:text-sky-300">
+                    <span className="font-semibold">
+                      {settings.language === 'bn' ? 'ড্রাইভ ফোল্ডার: ' : 'Drive Folder: '}
+                    </span>
+                    {lastBackupMeta?.driveFolder || 'My Drive'}
+                  </p>
+                  <p className="break-all text-[11px] leading-snug text-sky-800 dark:text-sky-300">
+                    <span className="font-semibold">
+                      {settings.language === 'bn' ? 'ড্রাইভ মেইল: ' : 'Drive Email: '}
+                    </span>
+                    {lastBackupMeta?.driveEmail || userEmail || (settings.language === 'bn' ? 'সেট করা হয়নি' : 'Not set')}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {editingBackupInfo && onUpdateBackupMeta && (
+              <div className="space-y-2 border-t border-neutral-200/70 pt-2.5 dark:border-neutral-800">
+                <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                  {settings.language === 'bn'
+                    ? 'শেয়ার মেনু থেকে যে Google Drive ফোল্ডার ও Gmail আইডিতে ব্যাকাপ রেখেছেন সেটি এখানে সেভ করে রাখুন:'
+                    : 'Record the Google Drive folder and Gmail ID where you saved your backup:'}
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={draftDriveFolder}
+                    onChange={(e) => setDraftDriveFolder(e.target.value)}
+                    placeholder={settings.language === 'bn' ? 'যেমন: My Drive / Backup' : 'e.g. My Drive / Backup'}
+                    className="min-h-[36px] rounded-lg border border-neutral-200 bg-white px-2.5 text-xs text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
+                  />
+                  <input
+                    type="email"
+                    value={draftDriveEmail}
+                    onChange={(e) => setDraftDriveEmail(e.target.value)}
+                    placeholder="example@gmail.com"
+                    className="min-h-[36px] rounded-lg border border-neutral-200 bg-white px-2.5 text-xs text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateBackupMeta({
+                        savedToDrive: Boolean(draftDriveEmail.trim() || draftDriveFolder.trim()),
+                        driveFolder: draftDriveFolder.trim() || 'My Drive',
+                        driveEmail: draftDriveEmail.trim() || undefined,
+                      });
+                      setEditingBackupInfo(false);
+                    }}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-emerald-700 px-3 text-[11px] font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    <span>{settings.language === 'bn' ? 'সেভ করুন' : 'Save'}</span>
+                  </button>
+                </div>
+              </div>
             )}
           </div>
           <div className="mt-4 flex flex-wrap gap-2.5">

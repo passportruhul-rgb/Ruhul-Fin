@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowLeftRight,
@@ -107,15 +107,16 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   onNotify,
 }) => {
   const isBn = language === 'bn';
+  const hydratedTxIdRef = useRef<string | null>(editingTransaction?.id ?? null);
   const [mode, setMode] = useState<UnifiedEntryMode>(editingTransaction ? editingTransaction.type : initialMode);
-  const [date, setDate] = useState<string>(getTodayIso());
-  const [currency, setCurrency] = useState<Currency>(defaultCurrency);
-  const [accountId, setAccountId] = useState<string>('');
-  const [toAccountId, setToAccountId] = useState<string>('');
-  const [categoryId, setCategoryId] = useState<string>('');
-  const [amount, setAmount] = useState<string>('');
-  const [description, setDescription] = useState<string>('');
-  const [notes, setNotes] = useState<string>('');
+  const [date, setDate] = useState<string>(editingTransaction ? editingTransaction.date : getTodayIso());
+  const [currency, setCurrency] = useState<Currency>(editingTransaction ? editingTransaction.currency : defaultCurrency);
+  const [accountId, setAccountId] = useState<string>(editingTransaction ? editingTransaction.accountId : '');
+  const [toAccountId, setToAccountId] = useState<string>(editingTransaction ? (editingTransaction.toAccountId ?? '') : '');
+  const [categoryId, setCategoryId] = useState<string>(editingTransaction ? (editingTransaction.categoryId ?? '') : '');
+  const [amount, setAmount] = useState<string>(editingTransaction ? String(editingTransaction.amount) : '');
+  const [description, setDescription] = useState<string>(editingTransaction ? editingTransaction.description : '');
+  const [notes, setNotes] = useState<string>(editingTransaction ? (editingTransaction.notes ?? '') : '');
   const [error, setError] = useState<string>('');
 
   // Unified Loan / Investment reference state
@@ -244,19 +245,23 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   // Sync when editing or navigated from Quick Actions / Loans / Investments
   useEffect(() => {
     if (editingTransaction) {
-      setMode(editingTransaction.type);
-      setDate(editingTransaction.date);
-      setCurrency(editingTransaction.currency);
-      setAccountId(editingTransaction.accountId);
-      setToAccountId(editingTransaction.toAccountId ?? '');
-      setCategoryId(editingTransaction.categoryId ?? '');
-      setAmount(String(editingTransaction.amount));
-      setDescription(editingTransaction.description);
-      setNotes(editingTransaction.notes ?? '');
-      setError('');
+      if (hydratedTxIdRef.current !== editingTransaction.id) {
+        hydratedTxIdRef.current = editingTransaction.id;
+        setMode(editingTransaction.type);
+        setDate(editingTransaction.date);
+        setCurrency(editingTransaction.currency);
+        setAccountId(editingTransaction.accountId);
+        setToAccountId(editingTransaction.toAccountId ?? '');
+        setCategoryId(editingTransaction.categoryId ?? '');
+        setAmount(String(editingTransaction.amount));
+        setDescription(editingTransaction.description);
+        setNotes(editingTransaction.notes ?? '');
+        setError('');
+      }
       return;
     }
 
+    hydratedTxIdRef.current = null;
     let nextCurrency = defaultCurrency;
     if (initialRefId) {
       const foundLoan = loans.find((l) => l.id === initialRefId);
@@ -271,13 +276,30 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       setSelectedRefId(initialRefId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editingTransaction, initialMode, initialRefId]);
+  }, [editingTransaction?.id, initialMode, initialRefId]);
 
-  // Keep accounts valid when currency changes
+  // Keep accounts valid when currency changes (never overwrite original edit values before hydration settles)
   useEffect(() => {
+    if (editingTransaction && hydratedTxIdRef.current !== editingTransaction.id) return;
+    if (
+      editingTransaction &&
+      currency === editingTransaction.currency &&
+      accountId === editingTransaction.accountId &&
+      accounts.some((a) => a.id === accountId)
+    ) {
+      if (mode === 'transfer') {
+        const toValid = matchingAccounts.some((a) => a.id === toAccountId && a.id !== accountId);
+        if (!toValid) {
+          const alt = matchingAccounts.find((a) => a.id !== accountId);
+          setToAccountId(alt?.id ?? '');
+        }
+      }
+      return;
+    }
+
     const valid = matchingAccounts.some((a) => a.id === accountId);
     const nextPrimary = valid ? accountId : matchingAccounts[0]?.id ?? '';
-    if (!valid) setAccountId(nextPrimary);
+    if (!valid && matchingAccounts.length > 0) setAccountId(nextPrimary);
     if (mode === 'transfer') {
       const toValid = matchingAccounts.some((a) => a.id === toAccountId && a.id !== nextPrimary);
       if (!toValid) {
@@ -285,16 +307,24 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         setToAccountId(alt?.id ?? '');
       }
     }
-  }, [currency, matchingAccounts, accountId, toAccountId, mode]);
+  }, [currency, matchingAccounts, accountId, toAccountId, mode, editingTransaction, accounts]);
 
-  // Keep category valid for income/expense
+  // Keep category valid for income/expense (preserve original edit category if it exists)
   useEffect(() => {
+    if (editingTransaction && hydratedTxIdRef.current !== editingTransaction.id) return;
     if (mode === 'income' || mode === 'expense') {
-      if (!matchingCategories.some((c) => c.id === categoryId)) {
+      if (
+        editingTransaction &&
+        categoryId === (editingTransaction.categoryId ?? '') &&
+        (!categoryId || categories.some((c) => c.id === categoryId))
+      ) {
+        return;
+      }
+      if (!matchingCategories.some((c) => c.id === categoryId) && matchingCategories.length > 0) {
         setCategoryId(matchingCategories[0]?.id ?? '');
       }
     }
-  }, [mode, matchingCategories, categoryId]);
+  }, [mode, matchingCategories, categoryId, editingTransaction, categories]);
 
   // Keep reference selector valid when switching modes or currency
   useEffect(() => {
@@ -675,11 +705,30 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
               : 'Unified Entry Hub'}
         </h1>
         <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-          {isBn
-            ? 'আয়, ব্যয়, ট্রান্সফার, লোন, বিনিয়োগ, লাভ ও লস—সব এখানে যোগ করলেই সংশ্লিষ্ট পেজ ও একাউন্টে অটো যোগ-বিয়োগ হবে।'
-            : 'Enter income, expense, transfer, loans, investments, profit, or loss in one place—linked pages update automatically.'}
+          {editingTransaction
+            ? isBn
+              ? 'আগের সব তথ্য অপরিবর্তিত রাখা হয়েছে — শুধু যা পরিবর্তন করতে চান সেটি এডিট করে আপডেট করুন।'
+              : 'All existing details are kept as saved — change only what you want and tap Update.'
+            : isBn
+              ? 'আয়, ব্যয়, ট্রান্সফার, লোন, বিনিয়োগ, লাভ ও লস—সব এখানে যোগ করলেই সংশ্লিষ্ট পেজ ও একাউন্টে অটো যোগ-বিয়োগ হবে।'
+              : 'Enter income, expense, transfer, loans, investments, profit, or loss in one place—linked pages update automatically.'}
         </p>
       </div>
+
+      {editingTransaction && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-900/70 dark:bg-amber-950/35 dark:text-amber-200">
+          <span className="font-semibold">
+            {isBn ? 'মূল রেকর্ড: ' : 'Original Record: '}
+          </span>
+          <span className="font-medium">{editingTransaction.description}</span>
+          {' · '}
+          <span className="font-mono font-semibold tabular-nums">
+            {formatMoney(editingTransaction.amount, editingTransaction.currency)}
+          </span>
+          {' · '}
+          <span className="font-mono">{editingTransaction.date}</span>
+        </div>
+      )}
 
       {/* Core type selector */}
       <div className="space-y-2.5">

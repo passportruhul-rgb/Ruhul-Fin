@@ -11,16 +11,29 @@ export type AutoBackupInterval = 'off' | 'daily' | 'weekly' | 'monthly';
 export interface BackupExportResult {
   filename: string;
   location: string;
+  folder: string;
+  target: 'phone' | 'auto' | 'drive';
   nativeUri?: string;
   blob?: Blob;
   isNative: boolean;
   shared?: boolean;
 }
 
+export interface BackupMeta {
+  location: string;
+  folder: string;
+  filename: string;
+  target: 'phone' | 'auto' | 'drive';
+  savedToDrive?: boolean;
+  driveEmail?: string;
+  driveFolder?: string;
+}
+
 const STORAGE_KEY = 'ruhul_finance_db_v1';
 const MODE_KEY = 'ruhul_finance_mode_v1';
 const OFFLINE_DB_KEY = 'ruhul_finance_offline_db_v1';
 const LAST_BACKUP_KEY = 'ruhul_finance_last_backup_v1';
+const LAST_BACKUP_META_KEY = 'ruhul_finance_last_backup_meta_v1';
 const AUTO_BACKUP_INTERVAL_KEY = 'ruhul_finance_auto_backup_interval_v1';
 const AUTO_BACKUP_SNAPSHOT_KEY = 'ruhul_finance_auto_backup_snapshot_v1';
 export const AUTO_BACKUP_FILENAME = 'ruhul-finance-auto-backup.json';
@@ -91,7 +104,9 @@ export async function saveAutoBackupRewrite(jsonText: string): Promise<BackupExp
     });
     return {
       filename: AUTO_BACKUP_FILENAME,
-      location: `Documents/${relativePath}`,
+      folder: 'Internal Storage / Documents / RuhulFinance',
+      location: `Internal Storage / Documents / RuhulFinance / ${AUTO_BACKUP_FILENAME}`,
+      target: 'auto',
       nativeUri: writeRes.uri,
       isNative: true,
       shared: false,
@@ -107,7 +122,9 @@ export async function saveAutoBackupRewrite(jsonText: string): Promise<BackupExp
   const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
   return {
     filename: AUTO_BACKUP_FILENAME,
-    location: `Auto-Backup Snapshot (${AUTO_BACKUP_FILENAME})`,
+    folder: 'App Local Storage (Auto-Backup Snapshot)',
+    location: `App Local Storage / ${AUTO_BACKUP_FILENAME}`,
+    target: 'auto',
     blob,
     isNative: false,
     shared: false,
@@ -141,6 +158,35 @@ export function getLastBackupAt(): string | null {
 export function setLastBackupAt(iso: string): void {
   try {
     window.localStorage.setItem(LAST_BACKUP_KEY, iso);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getLastBackupMeta(): BackupMeta | null {
+  try {
+    const raw = window.localStorage.getItem(LAST_BACKUP_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<BackupMeta>;
+    if (typeof parsed.folder !== 'string' && typeof parsed.location !== 'string') return null;
+    return {
+      location: typeof parsed.location === 'string' ? parsed.location : '',
+      folder: typeof parsed.folder === 'string' ? parsed.folder : '',
+      filename: typeof parsed.filename === 'string' ? parsed.filename : '',
+      target:
+        parsed.target === 'drive' || parsed.target === 'auto' ? parsed.target : 'phone',
+      savedToDrive: Boolean(parsed.savedToDrive),
+      driveEmail: typeof parsed.driveEmail === 'string' ? parsed.driveEmail : undefined,
+      driveFolder: typeof parsed.driveFolder === 'string' ? parsed.driveFolder : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastBackupMeta(meta: BackupMeta): void {
+  try {
+    window.localStorage.setItem(LAST_BACKUP_META_KEY, JSON.stringify(meta));
   } catch {
     // Ignore storage quota errors
   }
@@ -314,7 +360,9 @@ export async function exportBackupFile(
 
     return {
       filename,
-      location: `Documents/${relativePath}`,
+      folder: 'Internal Storage / Documents / RuhulFinance',
+      location: `Internal Storage / Documents / RuhulFinance / ${filename}`,
+      target: shared ? 'drive' : 'phone',
       nativeUri: writeRes.uri,
       isNative: true,
       shared,
@@ -333,7 +381,9 @@ export async function exportBackupFile(
 
   return {
     filename,
-    location: `Downloads/${filename}`,
+    folder: 'Phone / Browser Downloads',
+    location: `Downloads / ${filename}`,
+    target: 'phone',
     blob,
     isNative: false,
     shared: false,
