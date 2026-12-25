@@ -75,6 +75,8 @@ interface SettingsViewProps {
   onUpdateBackupMeta?: (
     patch: Partial<Pick<BackupMeta, 'driveEmail' | 'driveFolder' | 'savedToDrive'>>
   ) => void;
+  homeRemitCurrencies: [Currency, Currency];
+  onChangeHomeRemitCurrencies: (pair: [Currency, Currency]) => void;
   onSwitchToCloud: () => void;
   onSwitchToOffline: () => void;
   userDisplayName: string;
@@ -109,6 +111,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   lastBackupMeta,
   lastBackupLocation,
   onUpdateBackupMeta,
+  homeRemitCurrencies,
+  onChangeHomeRemitCurrencies,
   onSwitchToCloud,
   onSwitchToOffline,
   userDisplayName,
@@ -603,6 +607,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
+        {/* Two Remittance Currencies shown on Home Screen */}
+        <div className="space-y-2 border-t border-neutral-100 pt-4 dark:border-neutral-800">
+          <p className="text-xs font-semibold text-neutral-700 dark:text-neutral-200">
+            {isBn
+              ? 'হোম স্ক্রিনে যে ২টি মুদ্রার রেমিট্যান্স দেখাবে'
+              : '2 Remittance Currencies shown on Home'}
+          </p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="settings-remit-curr-1"
+                className="mb-1 block text-[11px] font-medium text-neutral-500 dark:text-neutral-400"
+              >
+                {isBn ? '১ম রেমিট্যান্স মুদ্রা' : '1st Remittance Currency'}
+              </label>
+              <select
+                id="settings-remit-curr-1"
+                value={homeRemitCurrencies[0]}
+                onChange={(e) =>
+                  onChangeHomeRemitCurrencies([e.target.value as Currency, homeRemitCurrencies[1]])
+                }
+                className={inputClass}
+              >
+                {renderCurrencyOptions()}
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="settings-remit-curr-2"
+                className="mb-1 block text-[11px] font-medium text-neutral-500 dark:text-neutral-400"
+              >
+                {isBn ? '২য় রেমিট্যান্স মুদ্রা' : '2nd Remittance Currency'}
+              </label>
+              <select
+                id="settings-remit-curr-2"
+                value={homeRemitCurrencies[1]}
+                onChange={(e) =>
+                  onChangeHomeRemitCurrencies([homeRemitCurrencies[0], e.target.value as Currency])
+                }
+                className={inputClass}
+              >
+                {renderCurrencyOptions()}
+              </select>
+            </div>
+          </div>
+        </div>
+
         {/* Which accounts/banks appear in Dashboard */}
         {accounts.length > 0 && (
           <div className="space-y-2 border-t border-neutral-100 pt-4 dark:border-neutral-800">
@@ -956,24 +1007,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </div>
 
-            {(lastBackupMeta?.folder || lastBackupLocation) && (
-              <div className="flex items-start gap-2 border-t border-neutral-200/70 pt-2 dark:border-neutral-800">
-                <Folder className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <p className="break-words text-[11px] font-medium leading-snug text-emerald-800 dark:text-emerald-300">
-                    <span className="font-semibold">
-                      {settings.language === 'bn' ? 'ফোল্ডার: ' : 'Folder: '}
-                    </span>
-                    {lastBackupMeta?.folder || lastBackupLocation}
-                  </p>
-                  {lastBackupMeta?.filename && (
-                    <p className="break-all font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
-                      {lastBackupMeta.filename}
+            {(lastBackupMeta?.folder || lastBackupLocation) && (() => {
+              const rawFolder = (lastBackupMeta?.folder || lastBackupLocation || '').replace(
+                /^App Local Storage \(Auto-Backup Snapshot\)$/i,
+                'Browser Memory (Chrome App Data) › Ruhul Finance'
+              );
+              const isBrowserMemory = /browser memory|local storage/i.test(rawFolder);
+              const isDocumentsPath = /documents/i.test(rawFolder);
+              const normalizedFolder =
+                !isBrowserMemory && !isDocumentsPath && /^downloads?\b/i.test(rawFolder)
+                  ? 'Internal Storage › Download'
+                  : rawFolder;
+              const segments = normalizedFolder
+                .split(/\s*(?:›|\/)\s*/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+              const fileLabel = lastBackupMeta?.filename;
+
+              return (
+                <div className="flex items-start gap-2 border-t border-neutral-200/70 pt-2 dark:border-neutral-800">
+                  <Folder className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <p className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-200">
+                      {settings.language === 'bn'
+                        ? 'ফোনের পুরো ফোল্ডার পাথ:'
+                        : 'Full Folder Path:'}
                     </p>
-                  )}
+                    <div className="flex flex-wrap items-center gap-1 text-[11px] leading-snug">
+                      {segments.map((seg, idx) => (
+                        <React.Fragment key={`${seg}-${idx}`}>
+                          {idx > 0 && (
+                            <span className="text-neutral-400" aria-hidden="true">
+                              ›
+                            </span>
+                          )}
+                          <span className="rounded bg-white px-1.5 py-0.5 font-medium text-emerald-800 ring-1 ring-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:ring-emerald-900">
+                            {seg}
+                          </span>
+                        </React.Fragment>
+                      ))}
+                      {fileLabel && (
+                        <>
+                          <span className="text-neutral-400" aria-hidden="true">
+                            ›
+                          </span>
+                          <span className="break-all rounded bg-neutral-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-neutral-800 dark:bg-neutral-800 dark:text-neutral-100">
+                            {fileLabel}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                      {isBrowserMemory
+                        ? settings.language === 'bn'
+                          ? 'এটি অটো-সেভ কপি — ফোনের File Manager-এ থাকে না, Chrome ব্রাউজারের ভেতরের মেমোরিতে থাকে। ফোনের ফোল্ডারে আসল ফাইল পেতে নিচের "ফোন / Google Drive-এ ব্যাকাপ" বাটনে চাপ দিন।'
+                          : 'This is an auto-saved copy inside browser memory (not in File Manager). Tap "Backup to Phone / Drive" below to save a real file in your phone folder.'
+                        : isDocumentsPath
+                          ? settings.language === 'bn'
+                            ? 'খোঁজার নিয়ম: File Manager → Internal Storage → Documents → RuhulFinance ফোল্ডার খুলুন।'
+                            : 'How to find: Open File Manager → Internal Storage → Documents → RuhulFinance.'
+                          : settings.language === 'bn'
+                            ? 'খোঁজার নিয়ম: File Manager / My Files → Internal Storage → Download (ডাউনলোডস) ফোল্ডার খুলুন।'
+                            : 'How to find: Open File Manager / My Files → Internal Storage → Download.'}
+                    </p>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {(lastBackupMeta?.savedToDrive || lastBackupMeta?.driveEmail) && (
               <div className="flex items-start gap-2 border-t border-neutral-200/70 pt-2 dark:border-neutral-800">

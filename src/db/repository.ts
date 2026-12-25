@@ -36,7 +36,30 @@ const LAST_BACKUP_KEY = 'ruhul_finance_last_backup_v1';
 const LAST_BACKUP_META_KEY = 'ruhul_finance_last_backup_meta_v1';
 const AUTO_BACKUP_INTERVAL_KEY = 'ruhul_finance_auto_backup_interval_v1';
 const AUTO_BACKUP_SNAPSHOT_KEY = 'ruhul_finance_auto_backup_snapshot_v1';
+const HOME_REMIT_CURRENCIES_KEY = 'ruhul_finance_home_remit_currencies_v1';
 export const AUTO_BACKUP_FILENAME = 'ruhul-finance-auto-backup.json';
+
+export function getHomeRemittanceCurrencies(): [string, string] | null {
+  try {
+    const raw = window.localStorage.getItem(HOME_REMIT_CURRENCIES_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length === 2 && typeof parsed[0] === 'string' && typeof parsed[1] === 'string') {
+      return [parsed[0], parsed[1]];
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setHomeRemittanceCurrencies(pair: [string, string]): void {
+  try {
+    window.localStorage.setItem(HOME_REMIT_CURRENCIES_KEY, JSON.stringify(pair));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export function getAutoBackupInterval(): AutoBackupInterval {
   try {
@@ -104,8 +127,8 @@ export async function saveAutoBackupRewrite(jsonText: string): Promise<BackupExp
     });
     return {
       filename: AUTO_BACKUP_FILENAME,
-      folder: 'Internal Storage / Documents / RuhulFinance',
-      location: `Internal Storage / Documents / RuhulFinance / ${AUTO_BACKUP_FILENAME}`,
+      folder: 'Internal Storage › Documents › RuhulFinance',
+      location: `Internal Storage › Documents › RuhulFinance › ${AUTO_BACKUP_FILENAME}`,
       target: 'auto',
       nativeUri: writeRes.uri,
       isNative: true,
@@ -122,8 +145,8 @@ export async function saveAutoBackupRewrite(jsonText: string): Promise<BackupExp
   const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
   return {
     filename: AUTO_BACKUP_FILENAME,
-    folder: 'App Local Storage (Auto-Backup Snapshot)',
-    location: `App Local Storage / ${AUTO_BACKUP_FILENAME}`,
+    folder: 'Browser Memory (Chrome App Data) › Ruhul Finance',
+    location: `Browser Memory (Chrome App Data) › Ruhul Finance › ${AUTO_BACKUP_FILENAME}`,
     target: 'auto',
     blob,
     isNative: false,
@@ -360,8 +383,8 @@ export async function exportBackupFile(
 
     return {
       filename,
-      folder: 'Internal Storage / Documents / RuhulFinance',
-      location: `Internal Storage / Documents / RuhulFinance / ${filename}`,
+      folder: 'Internal Storage › Documents › RuhulFinance',
+      location: `Internal Storage › Documents › RuhulFinance › ${filename}`,
       target: shared ? 'drive' : 'phone',
       nativeUri: writeRes.uri,
       isNative: true,
@@ -381,8 +404,8 @@ export async function exportBackupFile(
 
   return {
     filename,
-    folder: 'Phone / Browser Downloads',
-    location: `Downloads / ${filename}`,
+    folder: 'Internal Storage › Download',
+    location: `Internal Storage › Download › ${filename}`,
     target: 'phone',
     blob,
     isNative: false,

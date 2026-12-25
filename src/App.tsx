@@ -18,6 +18,7 @@ import {
   Account,
   AppSettings,
   Category,
+  Currency,
   FinanceDatabase,
   Investment,
   InvestmentEntry,
@@ -37,6 +38,7 @@ import {
   exportDatabaseToJson,
   generateId,
   getAutoBackupInterval,
+  getHomeRemittanceCurrencies,
   getLastBackupAt,
   getLastBackupMeta,
   getStorageMode,
@@ -49,6 +51,7 @@ import {
   saveLastBackupMeta,
   saveOfflineDatabase,
   setAutoBackupInterval,
+  setHomeRemittanceCurrencies,
   setLastBackupAt,
   setStorageMode,
   shareBackupFile,
@@ -144,6 +147,9 @@ export default function App() {
   const [lastBackupExport, setLastBackupExport] = useState<BackupExportResult | null>(null);
   const [autoBackupInterval, setAutoBackupIntervalState] = useState<AutoBackupInterval>(() =>
     getAutoBackupInterval()
+  );
+  const [savedHomeRemitPair, setSavedHomeRemitPair] = useState<[Currency, Currency] | null>(() =>
+    getHomeRemittanceCurrencies()
   );
   const autoBackupCheckedRef = useRef(false);
 
@@ -342,6 +348,20 @@ export default function App() {
       }),
     [db.accounts, db.transactions, db.loans, db.investments, db.settings.defaultCurrency, db.settings.overviewCurrencies]
   );
+
+  const effectiveHomeRemitCurrencies: [Currency, Currency] = useMemo(() => {
+    if (savedHomeRemitPair && savedHomeRemitPair[0] && savedHomeRemitPair[1]) {
+      return savedHomeRemitPair;
+    }
+    const first = activeCurrencies.find((c) => c !== 'BDT') ?? activeCurrencies[0] ?? 'SAR';
+    const second = activeCurrencies.find((c) => c !== first) ?? 'BDT';
+    return [first, second];
+  }, [savedHomeRemitPair, activeCurrencies]);
+
+  const handleChangeHomeRemitCurrencies = (pair: [Currency, Currency]) => {
+    setSavedHomeRemitPair(pair);
+    setHomeRemittanceCurrencies(pair);
+  };
 
   const sidebarBalances = useMemo(() => {
     const visible = resolveVisibleOverviewCurrencies(
@@ -1733,6 +1753,7 @@ export default function App() {
                 overviewMaxCurrencies={db.settings.overviewMaxCurrencies}
                 overviewHiddenAccountIds={db.settings.overviewHiddenAccountIds}
                 overviewSummaryCurrency={db.settings.overviewSummaryCurrency}
+                homeRemitCurrencies={effectiveHomeRemitCurrencies}
                 language={db.settings.language}
                 isDark={db.settings.theme === 'dark'}
                 t={t}
@@ -1863,6 +1884,8 @@ export default function App() {
                   lastBackupMeta={lastBackupMeta}
                   lastBackupLocation={lastBackupMeta?.location ?? lastBackupExport?.location ?? null}
                   onUpdateBackupMeta={handleUpdateBackupMeta}
+                  homeRemitCurrencies={effectiveHomeRemitCurrencies}
+                  onChangeHomeRemitCurrencies={handleChangeHomeRemitCurrencies}
                   onSwitchToCloud={handleSwitchToCloud}
                   onSwitchToOffline={handleEnterOfflineMode}
                   userDisplayName={userDisplayName || user?.displayName || 'User'}
