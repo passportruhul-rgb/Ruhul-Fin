@@ -66,7 +66,7 @@ interface DashboardViewProps {
   isDark: boolean;
   t: Translations;
   onNavigate: (tab: NavTab) => void;
-  onQuickAdd: (mode: UnifiedEntryMode) => void;
+  onQuickAdd: (mode: UnifiedEntryMode, refId?: string) => void;
   onEditTransaction: (tx: Transaction) => void;
   onDeleteTransaction: (tx: Transaction) => void;
   onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
@@ -746,7 +746,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <h2 className="mb-3 text-sm font-semibold text-neutral-700 dark:text-neutral-300">
           {t.dashboard.quickActions}
         </h2>
-        <div className="grid grid-cols-5 gap-2 sm:gap-3">
+        <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 sm:gap-3">
           {[
             {
               key: 'income',
@@ -767,6 +767,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               label: t.actions.transfer,
               icon: ArrowLeftRight,
               onClick: () => onQuickAdd('transfer'),
+              accent: 'text-sky-700 dark:text-sky-400',
+            },
+            {
+              key: 'remittance',
+              label: language === 'bn' ? 'রেমিট্যান্স' : 'Remit',
+              icon: Send,
+              onClick: () => onQuickAdd('remittance'),
               accent: 'text-sky-700 dark:text-sky-400',
             },
             {

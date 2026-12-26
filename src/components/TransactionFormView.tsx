@@ -7,6 +7,7 @@ import {
   HandCoins,
   Info,
   RotateCcw,
+  Send,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
@@ -21,7 +22,7 @@ import {
   UnifiedEntryMode,
 } from '../types/finance';
 import { Translations } from '../i18n/translations';
-import { computeLoanMetrics, formatMoney, getTodayIso } from '../utils/finance';
+import { computeLoanMetrics, formatMoney, getTodayIso, isRemittanceCategoryName } from '../utils/finance';
 import { getActiveCurrencies, getCurrencyName } from '../utils/currencies';
 
 export interface UnifiedEntrySubmitPayload {
@@ -68,6 +69,10 @@ interface TransactionFormViewProps {
   editingTransaction: Transaction | null;
   t: Translations;
   onSaveStandard: (tx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>, editingId?: string) => void;
+  onSaveTransferWithFee?: (payload: {
+    transfer: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>;
+    feeExpense: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>;
+  }) => void;
   onSaveUnified: (payload: UnifiedEntrySubmitPayload) => void;
   onSaveRemittancePair: (payload: RemittanceBridgePayload) => void;
   onCancelEdit: () => void;
@@ -80,6 +85,7 @@ const MODE_LABELS: Record<UnifiedEntryMode, { en: string; bn: string }> = {
   income: { en: 'Income', bn: 'আয়' },
   expense: { en: 'Expense', bn: 'ব্যয়' },
   transfer: { en: 'Transfer', bn: 'ট্রান্সফার' },
+  remittance: { en: 'Remittance', bn: 'রেমিট্যান্স' },
   loan_given: { en: 'Loan Given', bn: 'লোন দেয়া' },
   loan_taken: { en: 'Loan Taken', bn: 'লোন নেয়া' },
   loan_repay: { en: 'Loan Repay', bn: 'লোন পরিশোধ' },
@@ -101,6 +107,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   editingTransaction,
   t,
   onSaveStandard,
+  onSaveTransferWithFee,
   onSaveUnified,
   onSaveRemittancePair,
   onCancelEdit,
@@ -148,6 +155,19 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const selectedTargetAccount = targetAccounts.find((a) => a.id === bdtAccountId);
   const targetCurrency: Currency = selectedTargetAccount?.currency ?? 'BDT';
 
+  // Automatically match an existing VAT/Tax/Fee category if the user has one (optional — never required!)
+  const autoFeeCategory = useMemo(
+    () =>
+      categories.find(
+        (c) =>
+          c.type === 'expense' &&
+          !isRemittanceCategoryName(c.name) &&
+          /vat|tax|fee|charge|ভ্যাট|ট্যাক্স|ফি|চার্জ/i.test(c.name)
+      ),
+    [categories]
+  );
+  const [transferFeeAmount, setTransferFeeAmount] = useState<string>('');
+
   const isLoanMode = mode === 'loan_given' || mode === 'loan_taken' || mode === 'loan_repay';
   const isInvMode = mode === 'inv_principal' || mode === 'inv_return' || mode === 'inv_profit' || mode === 'inv_loss';
 
@@ -168,10 +188,16 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   );
 
   const matchingCategories = useMemo(() => {
-    if (mode === 'income') return categories.filter((c) => c.type === 'income');
-    if (mode === 'expense') return categories.filter((c) => c.type === 'expense');
+    if (mode === 'income' || mode === 'expense') {
+      return categories.filter((c) => {
+        if (c.type !== mode) return false;
+        if (!isRemittanceCategoryName(c.name)) return true;
+        // Preserve original category option only when editing a legacy remittance transaction
+        return Boolean(editingTransaction && editingTransaction.categoryId === c.id);
+      });
+    }
     return [];
-  }, [categories, mode]);
+  }, [categories, mode, editingTransaction]);
 
   const selectedLoan = loans.find((l) => l.id === selectedRefId);
   const selectedInv = investments.find((i) => i.id === selectedRefId);
@@ -179,14 +205,11 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   const selectedToAccount = accounts.find((a) => a.id === toAccountId);
   const selectedCategory = categories.find((c) => c.id === categoryId);
 
-  const isRemittanceCategory =
-    mode !== 'transfer' &&
-    Boolean(selectedCategory && /remit|রেমিট|hundi|হুন্ডি/i.test(selectedCategory.name));
+  const isRemittanceMode = mode === 'remittance';
 
   const showRemittanceBridge =
     !editingTransaction &&
-    mode === 'expense' &&
-    isRemittanceCategory &&
+    isRemittanceMode &&
     targetAccounts.length > 0;
 
   const computedExchangeRate = useMemo(() => {
@@ -217,13 +240,14 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     setAccountId(sameCurrAccs[0]?.id ?? '');
     setToAccountId(sameCurrAccs[1]?.id ?? '');
     if (nextMode === 'income' || nextMode === 'expense') {
-      const nextCats = categories.filter((c) => c.type === nextMode);
+      const nextCats = categories.filter((c) => c.type === nextMode && !isRemittanceCategoryName(c.name));
       setCategoryId(nextCats[0]?.id ?? '');
     } else {
       setCategoryId('');
     }
     setAmount('');
     setBdtAmount('');
+    setTransferFeeAmount('');
     setDescription('');
     setNotes('');
     setNewRefName('');
@@ -262,6 +286,17 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     }
 
     hydratedTxIdRef.current = null;
+    if (initialMode === 'remittance' || initialRefId === '__remittance__') {
+      const remitDefaultCurr =
+        defaultCurrency === 'BDT'
+          ? activeCurrencies.find((c) => c !== 'BDT') ?? defaultCurrency
+          : defaultCurrency;
+      setMode('remittance');
+      resetFormFields('remittance', remitDefaultCurr);
+      setSelectedRefId('__new__');
+      return;
+    }
+
     let nextCurrency = defaultCurrency;
     if (initialRefId) {
       const foundLoan = loans.find((l) => l.id === initialRefId);
@@ -372,12 +407,20 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       case 'income':
         return `${selectedCategory?.name ?? (isBn ? 'আয়ের খাত' : 'Income')} → ${accName} (+)`;
       case 'expense':
+        return `${accName} (-) → ${selectedCategory?.name ?? (isBn ? 'ব্যয়ের খাত' : 'Expense')}`;
+      case 'remittance':
         if (showRemittanceBridge && creditBdt && computedExchangeRate && selectedTargetAccount) {
           return `${accName} (-) ${amount} ${currency} → ${selectedTargetAccount.name} (+) ${bdtAmount} ${targetCurrency} · @ ${computedExchangeRate} ${targetCurrency}/${currency}`;
         }
-        return `${accName} (-) → ${selectedCategory?.name ?? (isBn ? 'ব্যয়ের খাত' : 'Expense')}`;
-      case 'transfer':
+        return `${accName} (-) → ${isBn ? 'রেমিট্যান্স' : 'Remittance'}`;
+      case 'transfer': {
+        const feeVal = Number(transferFeeAmount);
+        if (!editingTransaction && Number.isFinite(feeVal) && feeVal > 0) {
+          const feeLabel = autoFeeCategory?.name ?? (isBn ? 'ভ্যাট/ট্যাক্স ও ফি' : 'VAT / Transfer Fee');
+          return `${accName} (-) ${amount || '0'} → ${toName} (+)  |  ${accName} (-) ${transferFeeAmount} → ${feeLabel}`;
+        }
         return `${accName} (-) → ${toName} (+)`;
+      }
       case 'loan_given': {
         const who = selectedRefId === '__new__' ? newRefName.trim() || (isBn ? 'ব্যক্তির নাম' : 'Person') : selectedLoan?.counterparty ?? '';
         return `${accName} (-) → ${who} (${isBn ? 'পাওনা লোনে যোগ হবে' : 'Auto-added to Lent Loans'})`;
@@ -412,7 +455,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           : `${accName} (-) → ${what} (${isBn ? 'বিনিয়োগ লসে যোগ হবে' : 'Auto-added to Investment Loss'})`;
       }
     }
-  }, [mode, selectedAccount, selectedToAccount, selectedCategory, selectedLoan, selectedInv, selectedRefId, newRefName, noAccountImpact, isBn, showRemittanceBridge, creditBdt, computedExchangeRate, selectedTargetAccount, targetCurrency, currency, amount, bdtAmount]);
+  }, [mode, selectedAccount, selectedToAccount, selectedCategory, selectedLoan, selectedInv, selectedRefId, newRefName, noAccountImpact, isBn, showRemittanceBridge, creditBdt, computedExchangeRate, selectedTargetAccount, targetCurrency, currency, amount, bdtAmount, transferFeeAmount, autoFeeCategory, editingTransaction]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -472,25 +515,9 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       return;
     }
 
-    // Standard Income / Expense / Transfer
-    if (mode === 'income' || mode === 'expense' || mode === 'transfer') {
-      if (mode === 'transfer') {
-        const toAcc = accounts.find((a) => a.id === toAccountId);
-        if (!toAcc || toAcc.id === fromAcc.id) {
-          setError(t.form.sameAccountError);
-          return;
-        }
-        if (toAcc.currency !== fromAcc.currency) {
-          setError(t.form.sameCurrencyError);
-          return;
-        }
-      }
-      const fallbackDesc =
-        mode === 'transfer'
-          ? `${fromAcc.name} → ${accounts.find((a) => a.id === toAccountId)?.name ?? ''}`
-          : selectedCategory?.name ?? (mode === 'income' ? t.actions.income : t.actions.expense);
-
-      // Linked cross-currency remittance pair with auto-calculated exchange rate
+    // Standalone Remittance (no category needed!)
+    if (mode === 'remittance') {
+      const defaultLabel = isBn ? 'রেমিট্যান্স' : 'Remittance';
       if (showRemittanceBridge && creditBdt && bdtAmount.trim()) {
         const parsedTarget = Number(bdtAmount);
         if (!Number.isFinite(parsedTarget) || parsedTarget <= 0) {
@@ -514,16 +541,103 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           date: date || getTodayIso(),
           fromCurrency: currency,
           fromAccountId: fromAcc.id,
-          fromCategoryId: categoryId || undefined,
           fromAmount: rounded,
           toCurrency: targetAcc.currency,
           toAccountId: targetAcc.id,
           toAmount: Math.round(parsedTarget * 100) / 100,
-          description: description.trim() || `${fallbackDesc} (${fromAcc.name} → ${targetAcc.name})`,
+          description: description.trim() || `${defaultLabel} (${fromAcc.name} → ${targetAcc.name})`,
           notes: notes.trim() || undefined,
         });
-        resetFormFields(mode, currency, true);
+        resetFormFields('remittance', currency, true);
         return;
+      }
+
+      const rawDesc = description.trim();
+      const remitDesc = rawDesc
+        ? /remit|রেমিট|hundi|হুন্ডি/i.test(rawDesc)
+          ? rawDesc
+          : `${defaultLabel} · ${rawDesc}`
+        : `${defaultLabel} · ${fromAcc.name}`;
+      onSaveStandard({
+        type: 'expense',
+        date: date || getTodayIso(),
+        currency,
+        accountId: fromAcc.id,
+        amount: rounded,
+        description: remitDesc,
+        notes: notes.trim() || undefined,
+      });
+      resetFormFields('remittance', currency, true);
+      return;
+    }
+
+    // Standard Income / Expense / Transfer
+    if (mode === 'income' || mode === 'expense' || mode === 'transfer') {
+      if (mode === 'transfer') {
+        const toAcc = accounts.find((a) => a.id === toAccountId);
+        if (!toAcc || toAcc.id === fromAcc.id) {
+          setError(t.form.sameAccountError);
+          return;
+        }
+        if (toAcc.currency !== fromAcc.currency) {
+          setError(t.form.sameCurrencyError);
+          return;
+        }
+      }
+      const fallbackDesc =
+        mode === 'transfer'
+          ? `${fromAcc.name} → ${accounts.find((a) => a.id === toAccountId)?.name ?? ''}`
+          : selectedCategory?.name ?? (mode === 'income' ? t.actions.income : t.actions.expense);
+
+      if (mode === 'transfer' && transferFeeAmount.trim()) {
+        const parsedFee = Number(transferFeeAmount);
+        if (!Number.isFinite(parsedFee) || parsedFee < 0) {
+          setError(
+            isBn
+              ? 'সঠিক ট্রান্সফার ফি / ভ্যাট পরিমাণ লিখুন।'
+              : 'Please enter a valid transfer fee / VAT amount.'
+          );
+          return;
+        }
+        if (parsedFee > 0) {
+          const roundedFee = Math.round(parsedFee * 100) / 100;
+          const feeLabel = autoFeeCategory?.name ?? (isBn ? 'ভ্যাট / ট্যাক্স (ট্রান্সফার ফি)' : 'VAT / Transfer Fee');
+          const toAccName = accounts.find((a) => a.id === toAccountId)?.name ?? '';
+          const feeNoteTag = isBn
+            ? `ভ্যাট/ফি: ${roundedFee} ${currency}`
+            : `VAT/Fee: ${roundedFee} ${currency}`;
+          const trimmedNotes = notes.trim();
+          const transferTx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'> = {
+            type: 'transfer',
+            date: date || getTodayIso(),
+            currency,
+            accountId: fromAcc.id,
+            toAccountId,
+            amount: rounded,
+            description: description.trim() || fallbackDesc,
+            notes: trimmedNotes ? `${trimmedNotes} · ${feeNoteTag}` : feeNoteTag,
+          };
+          const feeTx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'> = {
+            type: 'expense',
+            date: date || getTodayIso(),
+            currency,
+            accountId: fromAcc.id,
+            categoryId: autoFeeCategory?.id,
+            amount: roundedFee,
+            description: description.trim()
+              ? `${description.trim()} · ${feeLabel}`
+              : `${feeLabel} · ${fromAcc.name} → ${toAccName}`,
+            notes: trimmedNotes || undefined,
+          };
+          if (onSaveTransferWithFee) {
+            onSaveTransferWithFee({ transfer: transferTx, feeExpense: feeTx });
+          } else {
+            onSaveStandard(transferTx);
+            onSaveStandard(feeTx);
+          }
+          resetFormFields(mode, currency, true);
+          return;
+        }
       }
 
       onSaveStandard({
@@ -785,6 +899,28 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                   </button>
                 );
               })}
+
+              {/* 8th slot: Standalone Remittance mode (no category needed) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('remittance');
+                  setError('');
+                  setNoAccountImpact(false);
+                  if (currency === 'BDT') {
+                    const foreign = activeCurrencies.find((c) => c !== 'BDT');
+                    if (foreign) setCurrency(foreign);
+                  }
+                }}
+                className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  isRemittanceMode
+                    ? 'bg-sky-700 text-white shadow-xs dark:bg-sky-600'
+                    : 'bg-sky-50 text-sky-800 hover:bg-sky-100 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-900/60'
+                }`}
+              >
+                <Send className="h-3.5 w-3.5 shrink-0" />
+                <span>{isBn ? 'রেমিট্যান্স' : 'Remittance'}</span>
+              </button>
             </div>
           </div>
         )}
@@ -809,10 +945,14 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           </div>
         )}
 
-        {isRemittanceCategory && (
+        {isRemittanceMode && (
           <div className="flex items-start gap-2.5 rounded-xl bg-emerald-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
             <Info className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{t.form.remittanceHint}</span>
+            <span>
+              {isBn
+                ? 'রেমিট্যান্সের জন্য কোনো ক্যাটাগরি লাগবে না। প্রেরক একাউন্ট থেকে টাকা কাটবে এবং চাইলে অন্য মুদ্রার (যেমন BDT) একাউন্টে অটো রেটসহ আয় হিসেবে যোগ হবে।'
+                : 'No category needed for Remittance. Deducts from the source account and can automatically credit another currency account (e.g. BDT) with auto exchange rate.'}
+            </span>
           </div>
         )}
 
@@ -933,7 +1073,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
+            <div className={isRemittanceMode ? 'sm:col-span-2' : undefined}>
               <label htmlFor="tx-account" className={labelClass}>
                 {accountFieldLabel}
               </label>
@@ -1187,6 +1327,36 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
             required
           />
         </div>
+
+        {/* Optional Transfer Fee / VAT-Tax (auto-tracked with no category picker needed) */}
+        {!editingTransaction && mode === 'transfer' && (
+          <div className="space-y-2.5 rounded-2xl border border-amber-200/80 bg-amber-50/50 p-4 dark:border-amber-900/60 dark:bg-amber-950/25">
+            <label
+              htmlFor="tx-transfer-fee"
+              className="block text-xs font-semibold text-amber-900 dark:text-amber-200"
+            >
+              {isBn
+                ? `ভ্যাট / ট্যাক্স / ট্রান্সফার ফি (${currency}) — ঐচ্ছিক`
+                : `VAT / Tax / Transfer Fee (${currency}) — Optional`}
+            </label>
+            <input
+              id="tx-transfer-fee"
+              type="number"
+              step="0.01"
+              min="0"
+              inputMode="decimal"
+              placeholder="0.00"
+              value={transferFeeAmount}
+              onChange={(e) => setTransferFeeAmount(e.target.value)}
+              className={`${inputClass} font-mono font-semibold tabular-nums`}
+            />
+            <p className="text-[11px] leading-relaxed text-amber-900/80 dark:text-amber-200/80">
+              {isBn
+                ? `কোনো ক্যাটাগরি সিলেক্ট করতে হবে না—শুধু "${selectedAccount?.name ?? 'উৎস একাউন্ট'}" থেকে কাটবে, গন্তব্য একাউন্টে যোগ হবে না। ট্রান্সফার ও ব্যয়ের তালিকায় এবং রিপোর্টে কারেন্সি অনুযায়ী অটো দেখাবে।`
+                : `No category needed — deducted only from "${selectedAccount?.name ?? 'source account'}" (never added to destination). Shows automatically with the transfer, in expenses, and in Reports by currency.`}
+            </p>
+          </div>
+        )}
 
         {/* Optional Cross-Currency Remittance Bridge (works for ANY foreign currency -> BDT or other currency) */}
         {showRemittanceBridge && (

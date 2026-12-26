@@ -177,11 +177,23 @@ export interface CurrencyBreakdown {
 }
 
 const REMITTANCE_KEYWORD_RE = /remit|রেমিট|hundi|হুন্ডি|দেশে পাঠ|bd send|sent to bd|send home/i;
+const REMITTANCE_CATEGORY_RE = /remit|রেমিট|hundi|হুন্ডি/i;
+const VAT_FEE_TX_RE = /vat|tax|transfer\s*fee|bank\s*fee|ভ্যাট|ট্যাক্স|ট্রান্সফার\s*ফি/i;
+
+export function isRemittanceCategoryName(name: string): boolean {
+  return REMITTANCE_CATEGORY_RE.test(name);
+}
 
 export function isRemittanceTx(tx: Transaction, categoryMap: Map<string, string>): boolean {
   if (tx.linkedPairTxId) return true;
   const catName = tx.categoryId ? categoryMap.get(tx.categoryId) ?? '' : '';
   return REMITTANCE_KEYWORD_RE.test(`${catName} ${tx.description} ${tx.notes ?? ''}`);
+}
+
+export function isVatFeeTx(tx: Transaction, categoryMap: Map<string, string>): boolean {
+  if (tx.type !== 'expense' || tx.linkedPairTxId) return false;
+  const catName = tx.categoryId ? categoryMap.get(tx.categoryId) ?? '' : '';
+  return VAT_FEE_TX_RE.test(`${catName} ${tx.description}`);
 }
 
 export function computeCurrencyBreakdown(

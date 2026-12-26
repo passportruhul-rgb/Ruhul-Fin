@@ -512,6 +512,42 @@ export default function App() {
     }
   };
 
+  // Same-currency transfer with optional standalone fee / VAT-Tax expense (no linkedPairTxId so it is never counted as remittance)
+  const handleSaveTransferWithFee = (payload: {
+    transfer: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>;
+    feeExpense: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>;
+  }) => {
+    if (!canOperate) return;
+    const now = new Date().toISOString();
+    const transferTx: Transaction = {
+      ...payload.transfer,
+      id: generateId('tx'),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const feeTx: Transaction = {
+      ...payload.feeExpense,
+      id: generateId('tx'),
+      createdAt: now,
+      updatedAt: now,
+    };
+    setDb((prev) => ({
+      ...prev,
+      transactions: [feeTx, transferTx, ...prev.transactions],
+    }));
+    if (syncUser) {
+      void saveTransactionToCloud(syncUser.uid, transferTx);
+      void saveTransactionToCloud(syncUser.uid, feeTx);
+    }
+    const isBn = db.settings.language === 'bn';
+    notify(
+      isBn
+        ? `ট্রান্সফার (${transferTx.amount.toLocaleString()} ${transferTx.currency}) এবং ফি/ভ্যাট (${feeTx.amount.toLocaleString()} ${feeTx.currency}) সেভ হয়েছে।`
+        : `Saved transfer (${transferTx.amount.toLocaleString()} ${transferTx.currency}) and fee/VAT (${feeTx.amount.toLocaleString()} ${feeTx.currency}).`,
+      'success'
+    );
+  };
+
   // Linked Cross-Currency Remittance Pair (independent currencies, per-transaction rate)
   const handleSaveRemittancePair = (payload: RemittanceBridgePayload) => {
     if (!canOperate) return;
@@ -524,10 +560,6 @@ export default function App() {
 
     const fromAcc = db.accounts.find((a) => a.id === payload.fromAccountId);
     const toAcc = db.accounts.find((a) => a.id === payload.toAccountId);
-    const toIncomeCatId =
-      db.categories.find(
-        (c) => c.type === 'income' && /remit|রেমিট|hundi|হুন্ডি/i.test(c.name)
-      )?.id ?? db.categories.find((c) => c.type === 'income')?.id;
 
     const baseDesc =
       payload.description.trim() ||
@@ -557,7 +589,6 @@ export default function App() {
       date: payload.date,
       currency: payload.toCurrency,
       accountId: payload.toAccountId,
-      categoryId: toIncomeCatId,
       amount: payload.toAmount,
       description: baseDesc,
       notes: payload.notes,
@@ -1781,6 +1812,7 @@ export default function App() {
                   editingTransaction={editingTx}
                   t={t}
                   onSaveStandard={handleSaveTransaction}
+                  onSaveTransferWithFee={handleSaveTransferWithFee}
                   onSaveUnified={handleSaveUnifiedEntry}
                   onSaveRemittancePair={handleSaveRemittancePair}
                   onCancelEdit={() => {

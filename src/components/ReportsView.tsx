@@ -25,7 +25,10 @@ import {
   formatMoney,
   getCurrentMonthKey,
   getTodayIso,
+  isRemittanceCategoryName,
+  isRemittanceTx,
   isTxCountedAsExpense,
+  isVatFeeTx,
 } from '../utils/finance';
 import { ExportMediaButtons } from './ExportMediaButtons';
 import { getActiveCurrencies, getCurrencyName } from '../utils/currencies';
@@ -446,7 +449,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         currTotals = new Map<string, number>();
         byCurr.set(tx.currency, currTotals);
       }
-      const key = tx.categoryId ?? 'uncategorized';
+      const key = tx.categoryId
+        ? tx.categoryId
+        : isRemittanceTx(tx, categoryMap)
+          ? '__remittance__'
+          : isVatFeeTx(tx, categoryMap)
+            ? '__vat_fee__'
+            : 'uncategorized';
       currTotals.set(key, (currTotals.get(key) ?? 0) + tx.amount);
     }
 
@@ -461,7 +470,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const totals = byCurr.get(curr)!;
       const entries = Array.from(totals.entries())
         .map(([catId, value]) => ({
-          name: categories.find((c) => c.id === catId)?.name ?? 'Other',
+          name:
+            catId === '__remittance__'
+              ? language === 'bn'
+                ? 'রেমিট্যান্স'
+                : 'Remittance'
+              : catId === '__vat_fee__'
+                ? language === 'bn'
+                  ? 'ভ্যাট / ট্যাক্স ও ফি'
+                  : 'VAT / Transfer Fee'
+                : categories.find((c) => c.id === catId)?.name ?? 'Other',
           value,
         }))
         .sort((a, b) => b.value - a.value);
@@ -476,7 +494,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         })),
       };
     });
-  }, [filteredPeriodTxs, activeCurrencies, categories]);
+  }, [filteredPeriodTxs, activeCurrencies, categories, categoryMap, language]);
 
   const visibleCategoryBreakdowns = useMemo(
     () =>
@@ -588,11 +606,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           className={selectClass}
         >
           <option value="all">All Categories</option>
-          {categories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name} ({c.type})
-            </option>
-          ))}
+          {categories
+            .filter((c) => !isRemittanceCategoryName(c.name))
+            .map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({c.type})
+              </option>
+            ))}
         </select>
       </div>
 

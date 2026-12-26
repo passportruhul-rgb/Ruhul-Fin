@@ -31,7 +31,7 @@ import {
   Currency,
 } from '../types/finance';
 import { Translations } from '../i18n/translations';
-import { formatMoney } from '../utils/finance';
+import { formatMoney, isRemittanceCategoryName } from '../utils/finance';
 import {
   getActiveCurrencies,
   getCurrencyInfo,
@@ -261,7 +261,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const inputClass =
     'min-h-[42px] w-full rounded-xl border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100';
 
-  const activeCategories = categories.filter((c) => c.type === catTab);
+  const activeCategories = categories.filter(
+    (c) => c.type === catTab && !isRemittanceCategoryName(c.name)
+  );
 
   return (
     <div className="animate-rf-in space-y-6 pb-8">

@@ -41,6 +41,7 @@ export type UnifiedEntryMode =
   | 'income'
   | 'expense'
   | 'transfer'
+  | 'remittance'
   | 'loan_given'
   | 'loan_taken'
   | 'loan_repay'
