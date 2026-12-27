@@ -16,8 +16,8 @@ import {
   formatMoney,
   getCurrentMonthKey,
   getTodayIso,
-  isTxCountedAsExpense,
-  isTxCountedAsIncome,
+  isRemittanceTx,
+  isVatFeeTx,
 } from '../utils/finance';
 import { TransactionRow } from './TransactionRow';
 import { ExportMediaButtons } from './ExportMediaButtons';
@@ -110,54 +110,113 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
     [accounts, transactions]
   );
 
-  // Separate totals per currency (never combined; transfers stay separate from income/expense)
+  const categoryMap = useMemo(
+    () => new Map(categories.map((c) => [c.id, c.name])),
+    [categories]
+  );
+
+  // Separate per-currency flow breakdown (never combines currencies; every sub-bucket sums to its total)
   const totals = useMemo(() => {
+    interface CurrencyFlowBreakdown {
+      // Inflows (type === 'income' && !noAccountImpact)
+      totalIn: number;
+      actualIncome: number;
+      remittanceIn: number;
+      loanTaken: number;
+      loanRepayReceived: number;
+      invReturn: number;
+      invProfit: number;
+      // Outflows (type === 'expense' && !noAccountImpact)
+      totalOut: number;
+      actualExpense: number;
+      vatFee: number;
+      remittanceOut: number;
+      loanRepayPaid: number;
+      loanGiven: number;
+      invPrincipal: number;
+      invLoss: number;
+      paperLoss: number;
+      // Transfers (type === 'transfer')
+      transfer: number;
+      transferOut: number;
+      transferIn: number;
+      transferFee: number;
+    }
+
+    const empty = (): CurrencyFlowBreakdown => ({
+      totalIn: 0,
+      actualIncome: 0,
+      remittanceIn: 0,
+      loanTaken: 0,
+      loanRepayReceived: 0,
+      invReturn: 0,
+      invProfit: 0,
+      totalOut: 0,
+      actualExpense: 0,
+      vatFee: 0,
+      remittanceOut: 0,
+      loanRepayPaid: 0,
+      loanGiven: 0,
+      invPrincipal: 0,
+      invLoss: 0,
+      paperLoss: 0,
+      transfer: 0,
+      transferOut: 0,
+      transferIn: 0,
+      transferFee: 0,
+    });
+
     const feeRe = /(?:ভ্যাট\/ফি|VAT\/Fee):\s*([\d,]+(?:\.\d+)?)/i;
-    const result: Record<
-      string,
-      {
-        income: number;
-        expense: number;
-        transfer: number;
-        transferOut: number;
-        transferIn: number;
-        transferFee: number;
-      }
-    > = {};
+    const result: Record<string, CurrencyFlowBreakdown> = {};
+
     for (const tx of filtered) {
-      if (!result[tx.currency]) {
-        result[tx.currency] = {
-          income: 0,
-          expense: 0,
-          transfer: 0,
-          transferOut: 0,
-          transferIn: 0,
-          transferFee: 0,
-        };
-      }
+      if (!result[tx.currency]) result[tx.currency] = empty();
+      const b = result[tx.currency];
+
       if (tx.type === 'transfer') {
-        result[tx.currency].transfer += tx.amount;
+        b.transfer += tx.amount;
         if (accountFilter !== 'all') {
-          if (tx.accountId === accountFilter) result[tx.currency].transferOut += tx.amount;
-          if (tx.toAccountId === accountFilter) result[tx.currency].transferIn += tx.amount;
+          if (tx.accountId === accountFilter) b.transferOut += tx.amount;
+          if (tx.toAccountId === accountFilter) b.transferIn += tx.amount;
         }
         if (tx.notes) {
           const match = tx.notes.match(feeRe);
           if (match) {
             const parsedFee = Number(match[1].replace(/,/g, ''));
             if (Number.isFinite(parsedFee) && parsedFee > 0) {
-              result[tx.currency].transferFee += parsedFee;
+              b.transferFee += parsedFee;
             }
           }
         }
-      } else if (isTxCountedAsIncome(tx)) {
-        result[tx.currency].income += tx.amount;
-      } else if (isTxCountedAsExpense(tx)) {
-        result[tx.currency].expense += tx.amount;
+        continue;
+      }
+
+      if (tx.noAccountImpact) {
+        if (tx.refAction === 'inv_loss') b.paperLoss += tx.amount;
+        continue;
+      }
+
+      if (tx.type === 'income') {
+        b.totalIn += tx.amount;
+        if (tx.refAction === 'loan_taken') b.loanTaken += tx.amount;
+        else if (tx.refAction === 'loan_repay_received') b.loanRepayReceived += tx.amount;
+        else if (tx.refAction === 'inv_return') b.invReturn += tx.amount;
+        else if (tx.refAction === 'inv_profit') b.invProfit += tx.amount;
+        else if (isRemittanceTx(tx, categoryMap)) b.remittanceIn += tx.amount;
+        else b.actualIncome += tx.amount;
+      } else if (tx.type === 'expense') {
+        b.totalOut += tx.amount;
+        if (tx.refAction === 'loan_repay_paid') b.loanRepayPaid += tx.amount;
+        else if (tx.refAction === 'loan_given') b.loanGiven += tx.amount;
+        else if (tx.refAction === 'inv_principal') b.invPrincipal += tx.amount;
+        else if (tx.refAction === 'inv_loss') b.invLoss += tx.amount;
+        else if (isRemittanceTx(tx, categoryMap)) b.remittanceOut += tx.amount;
+        else if (isVatFeeTx(tx, categoryMap)) b.vatFee += tx.amount;
+        else b.actualExpense += tx.amount;
       }
     }
     return result;
-  }, [filtered, accountFilter]);
+  }, [filtered, accountFilter, categoryMap]);
 
   const summaryCurrencies = useMemo(() => {
     if (currencyFilter !== 'all') return [currencyFilter];
@@ -306,80 +365,226 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
         </div>
       </div>
 
-      {/* Filtered independent summary bar */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {/* Filtered independent summary bar with full inflow / outflow / transfer breakdown */}
+      <div
+        className={`grid grid-cols-1 gap-3 ${
+          summaryCurrencies.length > 1 ? 'xl:grid-cols-2' : ''
+        }`}
+      >
         {summaryCurrencies.map((curr) => {
           const item = totals[curr] ?? {
-            income: 0,
-            expense: 0,
+            totalIn: 0,
+            actualIncome: 0,
+            remittanceIn: 0,
+            loanTaken: 0,
+            loanRepayReceived: 0,
+            invReturn: 0,
+            invProfit: 0,
+            totalOut: 0,
+            actualExpense: 0,
+            vatFee: 0,
+            remittanceOut: 0,
+            loanRepayPaid: 0,
+            loanGiven: 0,
+            invPrincipal: 0,
+            invLoss: 0,
+            paperLoss: 0,
             transfer: 0,
             transferOut: 0,
             transferIn: 0,
             transferFee: 0,
           };
-          const showOnlyTransfer = typeFilter === 'transfer';
-          const showBothDirs =
-            accountFilter !== 'all' && item.transferOut > 0 && item.transferIn > 0;
+
+          const isBn = language === 'bn';
+          const selectedAccName =
+            accountFilter !== 'all'
+              ? accounts.find((a) => a.id === accountFilter)?.name
+              : undefined;
+
+          const incomeRows = [
+            { label: isBn ? 'প্রকৃত আয়' : 'Actual Income', value: item.actualIncome },
+            { label: isBn ? 'রেমিট্যান্স প্রাপ্তি' : 'Remittance In', value: item.remittanceIn },
+            { label: isBn ? 'ঋণ নেয়া' : 'Loan Taken', value: item.loanTaken },
+            { label: isBn ? 'লোন ফেরত পাওয়া' : 'Loan Repaid In', value: item.loanRepayReceived },
+            { label: isBn ? 'মূলধন ফেরত' : 'Capital Return', value: item.invReturn },
+            { label: isBn ? 'বিনিয়োগ লাভ' : 'Invest Profit', value: item.invProfit },
+          ].filter((r) => r.value > 0);
+
+          const expenseRows = [
+            { label: isBn ? 'একচুয়াল ব্যয়' : 'Actual Expense', value: item.actualExpense },
+            { label: isBn ? 'ভ্যাট/ট্যাক্স ও ফি' : 'VAT / Fee', value: item.vatFee },
+            { label: isBn ? 'রেমিট্যান্স পাঠানো' : 'Remittance Out', value: item.remittanceOut },
+            { label: isBn ? 'লোন পরিশোধ' : 'Loan Repaid', value: item.loanRepayPaid },
+            { label: isBn ? 'ঋণ দেয়া' : 'Loan Given', value: item.loanGiven },
+            { label: isBn ? 'বিনিয়োগ' : 'Investment', value: item.invPrincipal },
+            { label: isBn ? 'বিনিয়োগ লস' : 'Invest Loss', value: item.invLoss },
+          ].filter((r) => r.value > 0);
+
+          const transferRows = [
+            ...(accountFilter !== 'all'
+              ? [
+                  { label: isBn ? 'পাঠানো' : 'Out', value: item.transferOut },
+                  { label: isBn ? 'প্রাপ্ত' : 'In', value: item.transferIn },
+                ]
+              : []),
+          ].filter((r) => r.value > 0);
+
+          const showIncome = typeFilter === 'all' || typeFilter === 'income';
+          const showExpense = typeFilter === 'all' || typeFilter === 'expense';
+          const showTransfer =
+            typeFilter === 'transfer' || (typeFilter === 'all' && item.transfer > 0);
+
+          const activeSectionCount =
+            (showIncome ? 1 : 0) + (showExpense ? 1 : 0) + (showTransfer ? 1 : 0);
+
           return (
             <div
               key={curr}
-              className="rounded-xl border border-neutral-200 bg-white px-4 py-3 text-xs dark:border-neutral-800 dark:bg-[#121D18]"
+              className="rounded-2xl border border-neutral-200 bg-white p-4 text-xs dark:border-neutral-800 dark:bg-[#121D18]"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-neutral-700 dark:text-neutral-200">
-                  {curr}
-                </span>
-                {showOnlyTransfer ? (
-                  <span className="font-mono font-semibold tabular-nums text-sky-700 dark:text-sky-400">
-                    {language === 'bn' ? 'মোট ট্রান্সফার: ' : 'Total Transfer: '}
-                    {formatMoney(item.transfer, curr, currencyDisplay)}
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-2 dark:border-neutral-800">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-bold text-neutral-900 dark:text-neutral-50">
+                    {curr}
                   </span>
-                ) : (
-                  <div className="flex items-center gap-3 font-mono tabular-nums">
-                    <span className="text-emerald-700 dark:text-emerald-400">
-                      +{formatMoney(item.income, curr, currencyDisplay)}
+                  {selectedAccName && (
+                    <span className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                      · {selectedAccName}
                     </span>
-                    <span className="text-neutral-600 dark:text-neutral-300">
-                      -{formatMoney(item.expense, curr, currencyDisplay)}
+                  )}
+                </div>
+                {typeFilter === 'all' && (
+                  <span className="font-mono text-[11px] font-medium tabular-nums text-neutral-500 dark:text-neutral-400">
+                    {isBn ? 'নিট: ' : 'Net: '}
+                    <span
+                      className={
+                        item.totalIn - item.totalOut >= 0
+                          ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                          : 'font-semibold text-rose-600 dark:text-rose-400'
+                      }
+                    >
+                      {item.totalIn - item.totalOut >= 0 ? '+' : ''}
+                      {formatMoney(item.totalIn - item.totalOut, curr, currencyDisplay)}
                     </span>
-                  </div>
+                  </span>
                 )}
               </div>
 
-              {showOnlyTransfer && (showBothDirs || item.transferFee > 0) && (
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-t border-neutral-100 pt-1.5 text-[11px] font-mono tabular-nums dark:border-neutral-800">
-                  {showBothDirs && (
-                    <span className="text-neutral-500 dark:text-neutral-400">
-                      {language === 'bn' ? 'পাঠানো' : 'Out'}{' '}
-                      {formatMoney(item.transferOut, curr, currencyDisplay)}
-                      {' · '}
-                      {language === 'bn' ? 'প্রাপ্ত' : 'In'}{' '}
-                      {formatMoney(item.transferIn, curr, currencyDisplay)}
-                    </span>
-                  )}
-                  {item.transferFee > 0 && (
-                    <span className="text-amber-700 dark:text-amber-400">
-                      {language === 'bn' ? 'মোট ভ্যাট/ফি: ' : 'Total Fee: '}
-                      {formatMoney(item.transferFee, curr, currencyDisplay)}
-                    </span>
-                  )}
-                </div>
-              )}
+              <div
+                className={`grid grid-cols-1 gap-3 ${
+                  activeSectionCount === 3
+                    ? 'md:grid-cols-3'
+                    : activeSectionCount === 2
+                      ? 'md:grid-cols-2'
+                      : ''
+                }`}
+              >
+                {showIncome && (
+                  <div className="rounded-xl bg-emerald-50/50 p-3 dark:bg-emerald-950/25">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-emerald-900 dark:text-emerald-200">
+                        {isBn ? 'মোট আয়' : 'Total In'}
+                      </span>
+                      <span className="font-mono text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                        +{formatMoney(item.totalIn, curr, currencyDisplay)}
+                      </span>
+                    </div>
+                    {incomeRows.length > 0 && (
+                      <div className="mt-2 space-y-1 border-t border-emerald-200/60 pt-2 dark:border-emerald-900/50">
+                        {incomeRows.map((row) => (
+                          <div
+                            key={row.label}
+                            className="flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <span className="text-neutral-600 dark:text-neutral-300">
+                              {row.label}
+                            </span>
+                            <span className="font-mono font-medium tabular-nums text-neutral-800 dark:text-neutral-100">
+                              {formatMoney(row.value, curr, currencyDisplay)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-              {!showOnlyTransfer && typeFilter === 'all' && item.transfer > 0 && (
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-t border-neutral-100 pt-1.5 text-[11px] font-mono tabular-nums dark:border-neutral-800">
-                  <span className="text-sky-700 dark:text-sky-400">
-                    {language === 'bn' ? 'ট্রান্সফার: ' : 'Transfer: '}
-                    {formatMoney(item.transfer, curr, currencyDisplay)}
-                  </span>
-                  {item.transferFee > 0 && (
-                    <span className="text-amber-700 dark:text-amber-400">
-                      {language === 'bn' ? 'ফি: ' : 'Fee: '}
-                      {formatMoney(item.transferFee, curr, currencyDisplay)}
-                    </span>
-                  )}
-                </div>
-              )}
+                {showExpense && (
+                  <div className="rounded-xl bg-rose-50/50 p-3 dark:bg-rose-950/20">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-rose-900 dark:text-rose-200">
+                        {isBn ? 'মোট ব্যয়' : 'Total Out'}
+                      </span>
+                      <span className="font-mono text-sm font-bold tabular-nums text-rose-700 dark:text-rose-400">
+                        -{formatMoney(item.totalOut, curr, currencyDisplay)}
+                      </span>
+                    </div>
+                    {(expenseRows.length > 0 || item.paperLoss > 0) && (
+                      <div className="mt-2 space-y-1 border-t border-rose-200/60 pt-2 dark:border-rose-900/50">
+                        {expenseRows.map((row) => (
+                          <div
+                            key={row.label}
+                            className="flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <span className="text-neutral-600 dark:text-neutral-300">
+                              {row.label}
+                            </span>
+                            <span className="font-mono font-medium tabular-nums text-neutral-800 dark:text-neutral-100">
+                              {formatMoney(row.value, curr, currencyDisplay)}
+                            </span>
+                          </div>
+                        ))}
+                        {item.paperLoss > 0 && (
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
+                            <span>{isBn ? 'ব্যাংক বহির্ভূত লস' : 'Paper Loss'}</span>
+                            <span className="font-mono tabular-nums">
+                              {formatMoney(item.paperLoss, curr, currencyDisplay)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {showTransfer && (
+                  <div className="rounded-xl bg-sky-50/60 p-3 dark:bg-sky-950/25">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-sky-900 dark:text-sky-200">
+                        {isBn ? 'মোট ট্রান্সফার' : 'Total Transfer'}
+                      </span>
+                      <span className="font-mono text-sm font-bold tabular-nums text-sky-700 dark:text-sky-400">
+                        {formatMoney(item.transfer, curr, currencyDisplay)}
+                      </span>
+                    </div>
+                    {(transferRows.length > 0 || item.transferFee > 0) && (
+                      <div className="mt-2 space-y-1 border-t border-sky-200/60 pt-2 dark:border-sky-900/50">
+                        {transferRows.map((row) => (
+                          <div
+                            key={row.label}
+                            className="flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <span className="text-neutral-600 dark:text-neutral-300">
+                              {row.label}
+                            </span>
+                            <span className="font-mono font-medium tabular-nums text-neutral-800 dark:text-neutral-100">
+                              {formatMoney(row.value, curr, currencyDisplay)}
+                            </span>
+                          </div>
+                        ))}
+                        {item.transferFee > 0 && (
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-amber-700 dark:text-amber-400">
+                            <span>{isBn ? 'মোট ভ্যাট/ফি' : 'Total VAT/Fee'}</span>
+                            <span className="font-mono font-medium tabular-nums">
+                              {formatMoney(item.transferFee, curr, currencyDisplay)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           );
         })}
