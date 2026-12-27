@@ -38,6 +38,7 @@ import {
   exportDatabaseToJson,
   generateId,
   getAutoBackupInterval,
+  getHiddenCategoryIds,
   getHomeRemittanceCurrency,
   getLastBackupAt,
   getLastBackupMeta,
@@ -51,6 +52,7 @@ import {
   saveLastBackupMeta,
   saveOfflineDatabase,
   setAutoBackupInterval,
+  setHiddenCategoryIds,
   setHomeRemittanceCurrency,
   setLastBackupAt,
   setStorageMode,
@@ -58,7 +60,7 @@ import {
   StorageMode,
 } from './db/repository';
 import { createDefaultCategories, createEmptyDatabase, createSeedDatabase } from './db/seed';
-import { auth } from './firebase/config';
+import { auth, isOfflineFirestoreError } from './firebase/config';
 import {
   deleteAccountFromCloud,
   deleteCategoryFromCloud,
@@ -80,6 +82,7 @@ import {
   computeCurrencySummary,
   formatMoney,
   getTodayIso,
+  isVatFeeTx,
 } from './utils/finance';
 import { getActiveCurrencies, resolveVisibleOverviewCurrencies } from './utils/currencies';
 import { translations } from './i18n/translations';
@@ -151,7 +154,20 @@ export default function App() {
   const [savedHomeRemitCurr, setSavedHomeRemitCurr] = useState<Currency | null>(() =>
     getHomeRemittanceCurrency()
   );
+  const [hiddenCategoryIds, setHiddenCategoryIdsState] = useState<string[]>(() =>
+    getHiddenCategoryIds()
+  );
   const autoBackupCheckedRef = useRef(false);
+
+  const handleToggleHideCategory = (categoryId: string) => {
+    setHiddenCategoryIdsState((prev) => {
+      const next = prev.includes(categoryId)
+        ? prev.filter((id) => id !== categoryId)
+        : [...prev, categoryId];
+      setHiddenCategoryIds(next);
+      return next;
+    });
+  };
 
   const cachedCloudRef = useRef<FinanceDatabase | null>(null);
   if (cachedCloudRef.current === null && getStorageMode() === 'cloud') {
@@ -181,6 +197,18 @@ export default function App() {
   }, [storageMode]);
 
   const loadCloudWorkspace = async (nextUser: User, silent = false) => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (!silent) {
+        setCloudLoading(false);
+        notify(
+          db.settings.language === 'bn'
+            ? 'ইন্টারনেট সংযোগ নেই — সংরক্ষিত লোকাল ডেটা দেখানো হচ্ছে।'
+            : 'No internet connection — showing saved local data.',
+          'info'
+        );
+      }
+      return;
+    }
     if (!silent) setCloudLoading(true);
     try {
       const profile = await ensureUserProfile(
@@ -205,8 +233,27 @@ export default function App() {
         setDb(remoteDb);
       }
     } catch (err) {
-      console.error('Failed to load user workspace:', err);
-      notify('Could not sync cloud data. Please check connection and try again.', 'error');
+      if (isOfflineFirestoreError(err)) {
+        console.warn('Cloud backend temporarily unreachable; continuing with cached data.');
+        if (hasCachedCloud || cachedCloudRef.current) {
+          notify(
+            db.settings.language === 'bn'
+              ? 'ক্লাউড সার্ভারের সাথে সংযোগ হয়নি — সংরক্ষিত ডেটা দেখানো হচ্ছে।'
+              : 'Cloud temporarily unreachable — showing saved local copy.',
+            'info'
+          );
+        } else {
+          notify(
+            db.settings.language === 'bn'
+              ? 'সার্ভারের সাথে সংযোগ হয়নি। ইন্টারনেট চেক করে আবার চেষ্টা করুন।'
+              : 'Could not reach cloud server. Please check your connection and try again.',
+            'error'
+          );
+        }
+      } else {
+        console.error('Failed to load user workspace:', err);
+        notify('Could not sync cloud data. Please check connection and try again.', 'error');
+      }
     } finally {
       setCloudLoading(false);
     }
@@ -234,6 +281,18 @@ export default function App() {
       await loadCloudWorkspace(nextUser, hasCachedCloud);
     });
     return unsubscribe;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Automatically re-sync cloud workspace when connectivity returns
+  useEffect(() => {
+    const handleOnline = () => {
+      if (storageModeRef.current === 'cloud' && auth.currentUser) {
+        void loadCloudWorkspace(auth.currentUser, true);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -402,7 +461,7 @@ export default function App() {
 
   const handleEditTransaction = (tx: Transaction) => {
     setEditingTx(tx);
-    setFormInitialMode(tx.type);
+    setFormInitialMode(tx.linkedPairTxId ? 'remittance' : tx.type);
     setFormInitialRefId(undefined);
     setActiveTab('add');
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -612,6 +671,168 @@ export default function App() {
       db.settings.language === 'bn'
         ? `${formatMoney(payload.fromAmount, payload.fromCurrency, db.settings.currencyDisplay)} → ${formatMoney(payload.toAmount, payload.toCurrency, db.settings.currencyDisplay)} (${toAcc?.name ?? payload.toCurrency}) · রেট: ${rate}`
         : `Saved! ${formatMoney(payload.fromAmount, payload.fromCurrency, db.settings.currencyDisplay)} → ${formatMoney(payload.toAmount, payload.toCurrency, db.settings.currencyDisplay)} (${toAcc?.name ?? payload.toCurrency}) · Rate: ${rate}`,
+      'success'
+    );
+  };
+
+  // Update BOTH legs of a linked Cross-Currency Remittance pair atomically
+  const handleUpdateRemittancePair = (payload: {
+    fromTxId: string;
+    toTxId: string;
+    date: string;
+    fromCurrency: Currency;
+    fromAccountId: string;
+    fromAmount: number;
+    toCurrency: Currency;
+    toAccountId: string;
+    toAmount: number;
+    description: string;
+    notes?: string;
+  }) => {
+    if (!canOperate) return;
+    if (payload.fromAmount <= 0 || payload.toAmount <= 0) return;
+    const existingFrom = db.transactions.find((item) => item.id === payload.fromTxId);
+    const existingTo = db.transactions.find((item) => item.id === payload.toTxId);
+    if (!existingFrom || !existingTo) return;
+
+    const now = new Date().toISOString();
+    const rate = Math.round((payload.toAmount / payload.fromAmount) * 10000) / 10000;
+    const fromAcc = db.accounts.find((a) => a.id === payload.fromAccountId);
+    const toAcc = db.accounts.find((a) => a.id === payload.toAccountId);
+    const baseDesc =
+      payload.description.trim() ||
+      (fromAcc ? `Remittance (${fromAcc.name} → ${toAcc?.name ?? payload.toCurrency})` : 'Remittance');
+
+    const updatedFrom: Transaction = {
+      ...existingFrom,
+      type: 'expense',
+      date: payload.date,
+      currency: payload.fromCurrency,
+      accountId: payload.fromAccountId,
+      amount: payload.fromAmount,
+      description: baseDesc,
+      notes: payload.notes,
+      exchangeRate: rate,
+      linkedPairTxId: existingTo.id,
+      counterpartCurrency: payload.toCurrency,
+      counterpartAmount: payload.toAmount,
+      updatedAt: now,
+    };
+
+    const updatedTo: Transaction = {
+      ...existingTo,
+      type: 'income',
+      date: payload.date,
+      currency: payload.toCurrency,
+      accountId: payload.toAccountId,
+      amount: payload.toAmount,
+      description: baseDesc,
+      notes: payload.notes,
+      exchangeRate: rate,
+      linkedPairTxId: existingFrom.id,
+      counterpartCurrency: payload.fromCurrency,
+      counterpartAmount: payload.fromAmount,
+      updatedAt: now,
+    };
+
+    setDb((prev) => ({
+      ...prev,
+      transactions: prev.transactions.map((item) =>
+        item.id === updatedFrom.id
+          ? updatedFrom
+          : item.id === updatedTo.id
+            ? updatedTo
+            : item
+      ),
+    }));
+    if (syncUser) {
+      void saveTransactionToCloud(syncUser.uid, updatedFrom);
+      void saveTransactionToCloud(syncUser.uid, updatedTo);
+    }
+    setEditingTx(null);
+    notify(
+      db.settings.language === 'bn'
+        ? `রেমিট্যান্সের প্রেরক ও প্রাপক উভয় তথ্য আপডেট হয়েছে (রেট: ${rate})।`
+        : `Updated both remittance sender & receiver entries (Rate: ${rate}).`,
+      'success'
+    );
+  };
+
+  // Update a Transfer and atomically update/create/remove its linked VAT/Fee expense
+  const handleUpdateTransferWithFee = (payload: {
+    transferId: string;
+    existingFeeTxId?: string;
+    transfer: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>;
+    feeExpense?: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'> | null;
+  }) => {
+    if (!canOperate) return;
+    const existingTransfer = db.transactions.find((item) => item.id === payload.transferId);
+    if (!existingTransfer) return;
+
+    const now = new Date().toISOString();
+    const updatedTransfer: Transaction = {
+      ...existingTransfer,
+      ...payload.transfer,
+      updatedAt: now,
+    };
+
+    const existingFee = payload.existingFeeTxId
+      ? db.transactions.find((item) => item.id === payload.existingFeeTxId)
+      : undefined;
+
+    let feeToSave: Transaction | null = null;
+    let feeToDeleteId: string | null = null;
+
+    if (payload.feeExpense && payload.feeExpense.amount > 0) {
+      if (existingFee) {
+        feeToSave = {
+          ...existingFee,
+          ...payload.feeExpense,
+          updatedAt: now,
+        };
+      } else {
+        feeToSave = {
+          ...payload.feeExpense,
+          id: generateId('tx'),
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+    } else if (existingFee) {
+      feeToDeleteId = existingFee.id;
+    }
+
+    setDb((prev) => {
+      let nextTxs = prev.transactions.map((item) =>
+        item.id === updatedTransfer.id ? updatedTransfer : item
+      );
+      if (feeToDeleteId) {
+        nextTxs = nextTxs.filter((item) => item.id !== feeToDeleteId);
+      } else if (feeToSave) {
+        const exists = nextTxs.some((item) => item.id === feeToSave!.id);
+        nextTxs = exists
+          ? nextTxs.map((item) => (item.id === feeToSave!.id ? feeToSave! : item))
+          : [feeToSave, ...nextTxs];
+      }
+      return { ...prev, transactions: nextTxs };
+    });
+
+    if (syncUser) {
+      void saveTransactionToCloud(syncUser.uid, updatedTransfer);
+      if (feeToSave) void saveTransactionToCloud(syncUser.uid, feeToSave);
+      if (feeToDeleteId) void deleteTransactionFromCloud(syncUser.uid, feeToDeleteId);
+    }
+
+    setEditingTx(null);
+    const isBn = db.settings.language === 'bn';
+    notify(
+      isBn
+        ? feeToSave
+          ? `ট্রান্সফার ও ভ্যাট/ফি (${feeToSave.amount.toLocaleString()} ${feeToSave.currency}) উভয়ই আপডেট হয়েছে।`
+          : 'ট্রান্সফার আপডেট হয়েছে।'
+        : feeToSave
+          ? `Updated transfer and fee/VAT (${feeToSave.amount.toLocaleString()} ${feeToSave.currency}).`
+          : 'Transfer updated.',
       'success'
     );
   };
@@ -1799,29 +2020,59 @@ export default function App() {
                 />
               }
             >
-              {activeTab === 'add' && (
-                <TransactionFormView
-                  accounts={db.accounts}
-                  categories={db.categories}
-                  loans={db.loans}
-                  investments={db.investments}
-                  defaultCurrency={db.settings.defaultCurrency}
-                  language={db.settings.language}
-                  initialMode={formInitialMode}
-                  initialRefId={formInitialRefId}
-                  editingTransaction={editingTx}
-                  t={t}
-                  onSaveStandard={handleSaveTransaction}
-                  onSaveTransferWithFee={handleSaveTransferWithFee}
-                  onSaveUnified={handleSaveUnifiedEntry}
-                  onSaveRemittancePair={handleSaveRemittancePair}
-                  onCancelEdit={() => {
-                    setEditingTx(null);
-                    navigateTo('transactions');
-                  }}
-                  onNotify={notify}
-                />
-              )}
+              {activeTab === 'add' && (() => {
+                const editingPairedTx = editingTx?.linkedPairTxId
+                  ? db.transactions.find((item) => item.id === editingTx.linkedPairTxId) ?? null
+                  : null;
+                let editingTransferFeeTx: Transaction | null = null;
+                if (editingTx && editingTx.type === 'transfer') {
+                  const catMap = new Map(db.categories.map((c) => [c.id, c.name]));
+                  const feeMatch = editingTx.notes?.match(/(?:ভ্যাট\/ফি|VAT\/Fee):\s*([\d,]+(?:\.\d+)?)/i);
+                  const notedFee = feeMatch ? Number(feeMatch[1].replace(/,/g, '')) : null;
+                  editingTransferFeeTx =
+                    db.transactions.find(
+                      (item) =>
+                        item.id !== editingTx.id &&
+                        item.type === 'expense' &&
+                        !item.linkedPairTxId &&
+                        !item.refAction &&
+                        item.currency === editingTx.currency &&
+                        item.accountId === editingTx.accountId &&
+                        item.date === editingTx.date &&
+                        isVatFeeTx(item, catMap) &&
+                        (item.createdAt === editingTx.createdAt ||
+                          (notedFee !== null && Math.abs(item.amount - notedFee) < 0.01))
+                    ) ?? null;
+                }
+                return (
+                  <TransactionFormView
+                    accounts={db.accounts}
+                    categories={db.categories}
+                    hiddenCategoryIds={hiddenCategoryIds}
+                    loans={db.loans}
+                    investments={db.investments}
+                    defaultCurrency={db.settings.defaultCurrency}
+                    language={db.settings.language}
+                    initialMode={formInitialMode}
+                    initialRefId={formInitialRefId}
+                    editingTransaction={editingTx}
+                    pairedTransaction={editingPairedTx}
+                    editingTransferFeeTx={editingTransferFeeTx}
+                    t={t}
+                    onSaveStandard={handleSaveTransaction}
+                    onSaveTransferWithFee={handleSaveTransferWithFee}
+                    onUpdateTransferWithFee={handleUpdateTransferWithFee}
+                    onSaveUnified={handleSaveUnifiedEntry}
+                    onSaveRemittancePair={handleSaveRemittancePair}
+                    onUpdateRemittancePair={handleUpdateRemittancePair}
+                    onCancelEdit={() => {
+                      setEditingTx(null);
+                      navigateTo('transactions');
+                    }}
+                    onNotify={notify}
+                  />
+                );
+              })()}
 
               {activeTab === 'transactions' && (
                 <TransactionsListView
@@ -1898,6 +2149,8 @@ export default function App() {
                   onDeleteAccount={handleDeleteAccount}
                   onSaveCategory={handleSaveCategory}
                   onDeleteCategory={handleDeleteCategory}
+                  hiddenCategoryIds={hiddenCategoryIds}
+                  onToggleHideCategory={handleToggleHideCategory}
                   onExportJson={handleExportJson}
                   onShareLastBackup={handleShareLastBackup}
                   canShareLastBackup={Boolean(lastBackupExport)}

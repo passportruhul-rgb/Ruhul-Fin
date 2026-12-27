@@ -3,6 +3,8 @@ import {
   Check,
   Cloud,
   Download,
+  Eye,
+  EyeOff,
   Folder,
   KeyRound,
   LogOut,
@@ -21,7 +23,15 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { AutoBackupInterval, BackupMeta, getNextAutoBackupAt, StorageMode } from '../db/repository';
+import {
+  AutoBackupInterval,
+  BackupMeta,
+  getNextAutoBackupAt,
+  getSettingsHiddenSections,
+  setSettingsHiddenSections,
+  SettingsHiddenSections,
+  StorageMode,
+} from '../db/repository';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
   Account,
@@ -59,6 +69,8 @@ interface SettingsViewProps {
     editingId?: string
   ) => void;
   onDeleteCategory: (cat: Category) => void;
+  hiddenCategoryIds?: string[];
+  onToggleHideCategory?: (categoryId: string) => void;
   onExportJson: () => void | Promise<void>;
   onShareLastBackup?: () => void | Promise<void>;
   canShareLastBackup?: boolean;
@@ -97,6 +109,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDeleteAccount,
   onSaveCategory,
   onDeleteCategory,
+  hiddenCategoryIds = [],
+  onToggleHideCategory,
   onExportJson,
   onShareLastBackup,
   canShareLastBackup = false,
@@ -121,6 +135,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSignOut,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const catInputRef = useRef<HTMLInputElement | null>(null);
 
   // Account editor state
   const [editingAccId, setEditingAccId] = useState<string | null>(null);
@@ -139,6 +154,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [editingBackupInfo, setEditingBackupInfo] = useState(false);
   const [draftDriveEmail, setDraftDriveEmail] = useState('');
   const [draftDriveFolder, setDraftDriveFolder] = useState('');
+  const [hiddenSections, setHiddenSections] = useState<SettingsHiddenSections>(() =>
+    getSettingsHiddenSections()
+  );
+
+  const toggleHiddenSection = (key: keyof SettingsHiddenSections) => {
+    setHiddenSections((prev) => {
+      const next: SettingsHiddenSections = { ...prev, [key]: !prev[key] };
+      setSettingsHiddenSections(next);
+      // Close open editors when hiding a section to avoid accidental edits
+      if (key === 'bankList' && next.bankList) {
+        setShowAccForm(false);
+        setEditingAccId(null);
+      }
+      if (key === 'expenseCategories' && next.expenseCategories && catTab === 'expense') {
+        setEditingCatId(null);
+        setCatName('');
+      }
+      if (key === 'incomeCategories' && next.incomeCategories && catTab === 'income') {
+        setEditingCatId(null);
+        setCatName('');
+      }
+      return next;
+    });
+  };
 
   const isBn = settings.language === 'bn';
   const groupedCurrencies = getGroupedCurrencies();
@@ -264,6 +303,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const activeCategories = categories.filter(
     (c) => c.type === catTab && !isRemittanceCategoryName(c.name)
   );
+  const expenseCatCount = categories.filter(
+    (c) => c.type === 'expense' && !isRemittanceCategoryName(c.name)
+  ).length;
+  const incomeCatCount = categories.filter(
+    (c) => c.type === 'income' && !isRemittanceCategoryName(c.name)
+  ).length;
+  const isCurrentCatSectionHidden =
+    catTab === 'expense' ? hiddenSections.expenseCategories : hiddenSections.incomeCategories;
 
   return (
     <div className="animate-rf-in space-y-6 pb-8">
@@ -672,21 +719,80 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Bank Accounts & Wallets Management */}
       <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
-            {t.settings.accountsTitle}
-          </h2>
-          <button
-            type="button"
-            onClick={() => {
-              resetAccForm();
-              setShowAccForm((p) => !p);
-            }}
-            className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
-          >
-            <Plus className="h-4 w-4" />
-            <span>{t.actions.addAccount}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
+              {t.settings.accountsTitle}
+            </h2>
+            <span className="text-xs text-neutral-500 dark:text-neutral-400">
+              ({accounts.length})
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => toggleHiddenSection('bankList')}
+              aria-label={
+                hiddenSections.bankList
+                  ? isBn
+                    ? 'ব্যাংক লিস্ট দেখান'
+                    : 'Show bank list'
+                  : isBn
+                    ? 'ব্যাংক লিস্ট লুকান'
+                    : 'Hide bank list'
+              }
+              title={
+                hiddenSections.bankList
+                  ? isBn
+                    ? 'ব্যাংক লিস্ট দেখান'
+                    : 'Show bank list'
+                  : isBn
+                    ? 'পুরো ব্যাংক লিস্ট লুকান'
+                    : 'Hide entire bank list'
+              }
+              className={`flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                hiddenSections.bankList
+                  ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300'
+                  : 'border-neutral-200 bg-neutral-50 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-300 dark:hover:bg-neutral-800'
+              }`}
+            >
+              {hiddenSections.bankList ? (
+                <>
+                  <EyeOff className="h-3.5 w-3.5" />
+                  <span>{isBn ? 'দেখান' : 'Show'}</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>{isBn ? 'লুকান' : 'Hide'}</span>
+                </>
+              )}
+            </button>
+            {!hiddenSections.bankList && (
+              <button
+                type="button"
+                onClick={() => {
+                  resetAccForm();
+                  setShowAccForm((p) => !p);
+                }}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
+              >
+                <Plus className="h-4 w-4" />
+                <span>{t.actions.addAccount}</span>
+              </button>
+            )}
+          </div>
         </div>
+
+        {hiddenSections.bankList ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-neutral-200 bg-neutral-50/70 px-4 py-3 text-xs text-neutral-500 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-400">
+            <span>
+              {isBn
+                ? `পুরো ব্যাংক ও ওয়ালেট লিস্ট লুকানো আছে (${accounts.length} টি) — দেখতে বা এডিট করতে "দেখান" বাটনে চাপুন।`
+                : `Bank & wallet list is hidden (${accounts.length}) — tap "Show" to view or edit.`}
+            </span>
+          </div>
+        ) : (
+          <>
 
         {showAccForm && (
           <form
@@ -814,108 +920,358 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             );
           })}
         </div>
+          </>
+        )}
       </section>
 
       {/* Categories Management */}
       <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
-            {t.settings.categoriesTitle}
-          </h2>
-          <div className="flex items-center gap-1 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800">
+          <div>
+            <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
+              {t.settings.categoriesTitle}
+            </h2>
+            {!isCurrentCatSectionHidden &&
+              activeCategories.some((c) => hiddenCategoryIds.includes(c.id)) && (
+                <p className="mt-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                  {settings.language === 'bn'
+                    ? `লুকানো ক্যাটাগরি: ${activeCategories.filter((c) => hiddenCategoryIds.includes(c.id)).length} টি (আনহাইড না করলে এডিট করা যাবে না ও লেনদেনে দেখাবে না)`
+                    : `Hidden: ${activeCategories.filter((c) => hiddenCategoryIds.includes(c.id)).length} (locked from editing & hidden in forms)`}
+                </p>
+              )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setCatTab('expense');
+                  setEditingCatId(null);
+                  setCatName('');
+                }}
+                className={`flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold ${
+                  catTab === 'expense'
+                    ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
+                    : 'text-neutral-600 dark:text-neutral-300'
+                }`}
+              >
+                {hiddenSections.expenseCategories && (
+                  <EyeOff className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                )}
+                <span>{t.settings.expenseCategories}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCatTab('income');
+                  setEditingCatId(null);
+                  setCatName('');
+                }}
+                className={`flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold ${
+                  catTab === 'income'
+                    ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
+                    : 'text-neutral-600 dark:text-neutral-300'
+                }`}
+              >
+                {hiddenSections.incomeCategories && (
+                  <EyeOff className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                )}
+                <span>{t.settings.incomeCategories}</span>
+              </button>
+            </div>
             <button
               type="button"
-              onClick={() => {
-                setCatTab('expense');
-                setEditingCatId(null);
-                setCatName('');
-              }}
-              className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold ${
-                catTab === 'expense'
-                  ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
-                  : 'text-neutral-600 dark:text-neutral-300'
+              onClick={() =>
+                toggleHiddenSection(
+                  catTab === 'expense' ? 'expenseCategories' : 'incomeCategories'
+                )
+              }
+              aria-label={
+                isCurrentCatSectionHidden
+                  ? catTab === 'expense'
+                    ? isBn
+                      ? 'ব্যয় ক্যাটাগরি দেখান'
+                      : 'Show expense categories'
+                    : isBn
+                      ? 'আয় ক্যাটাগরি দেখান'
+                      : 'Show income categories'
+                  : catTab === 'expense'
+                    ? isBn
+                      ? 'ব্যয় ক্যাটাগরি লুকান'
+                      : 'Hide expense categories'
+                    : isBn
+                      ? 'আয় ক্যাটাগরি লুকান'
+                      : 'Hide income categories'
+              }
+              title={
+                isCurrentCatSectionHidden
+                  ? isBn
+                    ? `পুরো ${catTab === 'expense' ? 'ব্যয়' : 'আয়'} ক্যাটাগরি দেখান`
+                    : `Show all ${catTab} categories`
+                  : isBn
+                    ? `পুরো ${catTab === 'expense' ? 'ব্যয়' : 'আয়'} ক্যাটাগরি লুকান`
+                    : `Hide all ${catTab} categories`
+              }
+              className={`flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                isCurrentCatSectionHidden
+                  ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300'
+                  : 'border-neutral-200 bg-neutral-50 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-300 dark:hover:bg-neutral-800'
               }`}
             >
-              {t.settings.expenseCategories}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCatTab('income');
-                setEditingCatId(null);
-                setCatName('');
-              }}
-              className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold ${
-                catTab === 'income'
-                  ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
-                  : 'text-neutral-600 dark:text-neutral-300'
-              }`}
-            >
-              {t.settings.incomeCategories}
+              {isCurrentCatSectionHidden ? (
+                <>
+                  <EyeOff className="h-3.5 w-3.5" />
+                  <span>{isBn ? 'দেখান' : 'Show'}</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>{isBn ? 'লুকান' : 'Hide'}</span>
+                </>
+              )}
             </button>
           </div>
         </div>
 
-        <form onSubmit={handleSubmitCategory} className="mb-4 flex flex-wrap gap-2">
-          <input
-            type="text"
-            value={catName}
-            onChange={(e) => setCatName(e.target.value)}
-            placeholder={editingCatId ? 'Update category name' : `New ${catTab} category name`}
-            className="min-h-[42px] flex-1 rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 text-sm outline-none focus:border-emerald-600 focus:bg-white dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
-            required
-          />
+        {/* Quick per-section visibility summary row for both Expense & Income categories */}
+        <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
           <button
-            type="submit"
-            className="min-h-[42px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
+            type="button"
+            onClick={() => toggleHiddenSection('expenseCategories')}
+            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
+              hiddenSections.expenseCategories
+                ? 'border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300'
+                : 'border-neutral-200/80 bg-neutral-50/60 text-neutral-700 hover:bg-neutral-100 dark:border-neutral-800 dark:bg-[#0D1612] dark:text-neutral-300 dark:hover:bg-neutral-800/70'
+            }`}
           >
-            {editingCatId ? t.actions.update : t.actions.addCategory}
+            <span className="truncate">
+              {isBn
+                ? `পুরো ব্যয় ক্যাটাগরি (${expenseCatCount} টি)`
+                : `All Expense Categories (${expenseCatCount})`}
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1 font-semibold">
+              {hiddenSections.expenseCategories ? (
+                <>
+                  <EyeOff className="h-3.5 w-3.5" />
+                  <span>{isBn ? 'লুকানো' : 'Hidden'}</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    {isBn ? 'দৃশ্যমান' : 'Visible'}
+                  </span>
+                </>
+              )}
+            </span>
           </button>
-          {editingCatId && (
-            <button
-              type="button"
-              onClick={() => {
-                setEditingCatId(null);
-                setCatName('');
-              }}
-              className="min-h-[42px] px-3 text-xs font-medium text-neutral-500"
-            >
-              {t.actions.cancel}
-            </button>
-          )}
-        </form>
+          <button
+            type="button"
+            onClick={() => toggleHiddenSection('incomeCategories')}
+            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
+              hiddenSections.incomeCategories
+                ? 'border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300'
+                : 'border-neutral-200/80 bg-neutral-50/60 text-neutral-700 hover:bg-neutral-100 dark:border-neutral-800 dark:bg-[#0D1612] dark:text-neutral-300 dark:hover:bg-neutral-800/70'
+            }`}
+          >
+            <span className="truncate">
+              {isBn
+                ? `পুরো আয় ক্যাটাগরি (${incomeCatCount} টি)`
+                : `All Income Categories (${incomeCatCount})`}
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1 font-semibold">
+              {hiddenSections.incomeCategories ? (
+                <>
+                  <EyeOff className="h-3.5 w-3.5" />
+                  <span>{isBn ? 'লুকানো' : 'Hidden'}</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    {isBn ? 'দৃশ্যমান' : 'Visible'}
+                  </span>
+                </>
+              )}
+            </span>
+          </button>
+        </div>
 
-        <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
-          {activeCategories.map((cat) => (
-            <div
-              key={cat.id}
-              className="flex items-center justify-between border-b border-neutral-100 py-2.5 text-sm dark:border-neutral-800"
-            >
-              <span className="truncate text-neutral-800 dark:text-neutral-200">{cat.name}</span>
-              <div className="flex items-center">
+        {isCurrentCatSectionHidden ? (
+          <div className="rounded-xl border border-dashed border-neutral-200 bg-neutral-50/70 px-4 py-3 text-xs text-neutral-500 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-400">
+            {isBn
+              ? `পুরো ${catTab === 'expense' ? 'ব্যয়' : 'আয়'} ক্যাটাগরি লুকানো আছে (${activeCategories.length} টি) — দেখতে বা এডিট করতে "দেখান" বাটনে চাপুন।`
+              : `All ${catTab} categories are hidden (${activeCategories.length}) — tap "Show" to view or edit.`}
+          </div>
+        ) : (
+          <>
+            <form onSubmit={handleSubmitCategory} className="mb-4 flex flex-wrap gap-2">
+              <input
+                ref={catInputRef}
+                type="text"
+                value={catName}
+                onChange={(e) => setCatName(e.target.value)}
+                placeholder={
+                  editingCatId
+                    ? settings.language === 'bn'
+                      ? 'ক্যাটাগরির নতুন নাম লিখুন'
+                      : 'Update category name'
+                    : settings.language === 'bn'
+                      ? `নতুন ${catTab === 'expense' ? 'ব্যয়' : 'আয়'} ক্যাটাগরির নাম`
+                      : `New ${catTab} category name`
+                }
+                className="min-h-[42px] flex-1 rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 text-sm outline-none focus:border-emerald-600 focus:bg-white focus:ring-2 focus:ring-emerald-600/15 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+                required
+              />
+              <button
+                type="submit"
+                className="min-h-[42px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
+              >
+                {editingCatId ? t.actions.update : t.actions.addCategory}
+              </button>
+              {editingCatId && (
                 <button
                   type="button"
                   onClick={() => {
-                    setEditingCatId(cat.id);
-                    setCatName(cat.name);
+                    setEditingCatId(null);
+                    setCatName('');
                   }}
-                  aria-label={t.actions.edit}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-neutral-100 hover:text-emerald-700 dark:hover:bg-neutral-800"
+                  className="min-h-[42px] px-3 text-xs font-medium text-neutral-500"
                 >
-                  <Pencil className="h-3.5 w-3.5" />
+                  {t.actions.cancel}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onDeleteCategory(cat)}
-                  aria-label={t.actions.delete}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              )}
+            </form>
+
+            <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
+              {activeCategories.map((cat) => {
+                const isHidden = hiddenCategoryIds.includes(cat.id);
+                return (
+                  <div
+                    key={cat.id}
+                    className={`flex items-center justify-between gap-2 border-b border-neutral-100 py-2.5 text-sm dark:border-neutral-800 ${
+                      isHidden ? 'opacity-65' : ''
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className={`truncate ${
+                          isHidden
+                            ? 'text-neutral-400 line-through dark:text-neutral-500'
+                            : 'text-neutral-800 dark:text-neutral-200'
+                        }`}
+                      >
+                        {cat.name}
+                      </span>
+                      {isHidden && (
+                        <span className="shrink-0 text-[10px] font-medium text-neutral-400 dark:text-neutral-500">
+                          {settings.language === 'bn' ? '(লুকানো)' : '(Hidden)'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center">
+                      {onToggleHideCategory && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!isHidden && editingCatId === cat.id) {
+                              setEditingCatId(null);
+                              setCatName('');
+                            }
+                            onToggleHideCategory(cat.id);
+                          }}
+                          title={
+                            isHidden
+                              ? settings.language === 'bn'
+                                ? 'দেখান (Unhide)'
+                                : 'Show category'
+                              : settings.language === 'bn'
+                                ? 'লুকান (Hide)'
+                                : 'Hide category'
+                          }
+                          aria-label={isHidden ? 'Show category' : 'Hide category'}
+                          className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                            isHidden
+                              ? 'text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/50'
+                              : 'text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800'
+                          }`}
+                        >
+                          {isHidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isHidden}
+                        onClick={() => {
+                          if (isHidden) return;
+                          setEditingCatId(cat.id);
+                          setCatName(cat.name);
+                          window.requestAnimationFrame(() => {
+                            catInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            setTimeout(() => {
+                              catInputRef.current?.focus({ preventScroll: true });
+                              catInputRef.current?.select();
+                            }, 180);
+                          });
+                        }}
+                        title={
+                          isHidden
+                            ? isBn
+                              ? 'আনহাইড করে এডিট করুন'
+                              : 'Unhide to edit'
+                            : t.actions.edit
+                        }
+                        aria-label={
+                          isHidden
+                            ? isBn
+                              ? 'আনহাইড করে এডিট করুন'
+                              : 'Unhide to edit'
+                            : t.actions.edit
+                        }
+                        className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                          isHidden
+                            ? 'cursor-not-allowed text-neutral-300 dark:text-neutral-700'
+                            : 'text-neutral-400 hover:bg-neutral-100 hover:text-emerald-700 dark:hover:bg-neutral-800'
+                        }`}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isHidden}
+                        onClick={() => {
+                          if (isHidden) return;
+                          onDeleteCategory(cat);
+                        }}
+                        title={
+                          isHidden
+                            ? isBn
+                              ? 'আনহাইড করে মুছুন'
+                              : 'Unhide to delete'
+                            : t.actions.delete
+                        }
+                        aria-label={
+                          isHidden
+                            ? isBn
+                              ? 'আনহাইড করে মুছুন'
+                              : 'Unhide to delete'
+                            : t.actions.delete
+                        }
+                        className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                          isHidden
+                            ? 'cursor-not-allowed text-neutral-300 dark:text-neutral-700'
+                            : 'text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60'
+                        }`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-          ))}
-        </div>
+          </>
+        )}
       </section>
 
       {/* Backup & Restore + Reset Data */}

@@ -66,18 +66,23 @@ export async function ensureUserProfile(
 ): Promise<UserProfileRecord> {
   const profilePath = `users/${uid}`;
   const ref = doc(db, 'users', uid);
+  let snap;
   try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const data = snap.data();
-      return {
-        uid,
-        username: String(data.username || username || email.split('@')[0]),
-        email: String(data.email || email),
-      };
-    }
-    const cleanName = (username || email.split('@')[0] || 'User').trim().slice(0, 60);
-    const safeName = cleanName.length >= 2 ? cleanName : 'User';
+    snap = await getDoc(ref);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, profilePath);
+  }
+  if (snap.exists()) {
+    const data = snap.data();
+    return {
+      uid,
+      username: String(data.username || username || email.split('@')[0]),
+      email: String(data.email || email),
+    };
+  }
+  const cleanName = (username || email.split('@')[0] || 'User').trim().slice(0, 60);
+  const safeName = cleanName.length >= 2 ? cleanName : 'User';
+  try {
     await setDoc(ref, {
       uid,
       username: safeName,

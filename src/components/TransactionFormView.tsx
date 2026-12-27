@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
+  CheckCircle2,
   HandCoins,
   Info,
   RotateCcw,
@@ -60,6 +62,7 @@ export interface RemittanceBridgePayload {
 interface TransactionFormViewProps {
   accounts: Account[];
   categories: Category[];
+  hiddenCategoryIds?: string[];
   loans: Loan[];
   investments: Investment[];
   defaultCurrency: Currency;
@@ -67,14 +70,35 @@ interface TransactionFormViewProps {
   initialMode: UnifiedEntryMode;
   initialRefId?: string;
   editingTransaction: Transaction | null;
+  pairedTransaction?: Transaction | null;
+  editingTransferFeeTx?: Transaction | null;
   t: Translations;
   onSaveStandard: (tx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>, editingId?: string) => void;
   onSaveTransferWithFee?: (payload: {
     transfer: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>;
     feeExpense: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>;
   }) => void;
+  onUpdateTransferWithFee?: (payload: {
+    transferId: string;
+    existingFeeTxId?: string;
+    transfer: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>;
+    feeExpense?: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'> | null;
+  }) => void;
   onSaveUnified: (payload: UnifiedEntrySubmitPayload) => void;
   onSaveRemittancePair: (payload: RemittanceBridgePayload) => void;
+  onUpdateRemittancePair?: (payload: {
+    fromTxId: string;
+    toTxId: string;
+    date: string;
+    fromCurrency: Currency;
+    fromAccountId: string;
+    fromAmount: number;
+    toCurrency: Currency;
+    toAccountId: string;
+    toAmount: number;
+    description: string;
+    notes?: string;
+  }) => void;
   onCancelEdit: () => void;
   onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
@@ -95,9 +119,30 @@ const MODE_LABELS: Record<UnifiedEntryMode, { en: string; bn: string }> = {
   inv_loss: { en: 'Loss', bn: 'বিনিয়োগ লস' },
 };
 
+const FEE_NOTE_TAG_RE = /\s*·?\s*(?:ভ্যাট\/ফি|VAT\/Fee):\s*[\d,]+(?:\.\d+)?\s*[A-Z]{3}\s*/gi;
+
+function stripFeeNoteTag(rawNotes?: string): string {
+  if (!rawNotes) return '';
+  return rawNotes.replace(FEE_NOTE_TAG_RE, '').trim();
+}
+
+function parseFeeFromNotes(rawNotes?: string): string {
+  if (!rawNotes) return '';
+  const m = rawNotes.match(/(?:ভ্যাট\/ফি|VAT\/Fee):\s*([\d,]+(?:\.\d+)?)/i);
+  return m ? m[1].replace(/,/g, '') : '';
+}
+
+interface PendingSaveConfirm {
+  title: string;
+  rows: Array<{ label: string; value: string; accent?: boolean }>;
+  confirmLabel: string;
+  execute: () => void;
+}
+
 export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   accounts,
   categories,
+  hiddenCategoryIds = [],
   loans,
   investments,
   defaultCurrency,
@@ -105,26 +150,83 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   initialMode,
   initialRefId,
   editingTransaction,
+  pairedTransaction,
+  editingTransferFeeTx,
   t,
   onSaveStandard,
   onSaveTransferWithFee,
+  onUpdateTransferWithFee,
   onSaveUnified,
   onSaveRemittancePair,
+  onUpdateRemittancePair,
   onCancelEdit,
   onNotify,
 }) => {
   const isBn = language === 'bn';
+
+  // Detect linked Remittance pair regardless of whether user clicked Edit on sender or receiver
+  const editingRemitPair = useMemo(() => {
+    if (!editingTransaction || !pairedTransaction) return null;
+    if (editingTransaction.type === 'expense' && pairedTransaction.type === 'income') {
+      return { fromTx: editingTransaction, toTx: pairedTransaction };
+    }
+    if (editingTransaction.type === 'income' && pairedTransaction.type === 'expense') {
+      return { fromTx: pairedTransaction, toTx: editingTransaction };
+    }
+    return null;
+  }, [editingTransaction, pairedTransaction]);
+
+  const initialEditPrimary = editingRemitPair ? editingRemitPair.fromTx : editingTransaction;
+
   const hydratedTxIdRef = useRef<string | null>(editingTransaction?.id ?? null);
-  const [mode, setMode] = useState<UnifiedEntryMode>(editingTransaction ? editingTransaction.type : initialMode);
-  const [date, setDate] = useState<string>(editingTransaction ? editingTransaction.date : getTodayIso());
-  const [currency, setCurrency] = useState<Currency>(editingTransaction ? editingTransaction.currency : defaultCurrency);
-  const [accountId, setAccountId] = useState<string>(editingTransaction ? editingTransaction.accountId : '');
-  const [toAccountId, setToAccountId] = useState<string>(editingTransaction ? (editingTransaction.toAccountId ?? '') : '');
-  const [categoryId, setCategoryId] = useState<string>(editingTransaction ? (editingTransaction.categoryId ?? '') : '');
-  const [amount, setAmount] = useState<string>(editingTransaction ? String(editingTransaction.amount) : '');
-  const [description, setDescription] = useState<string>(editingTransaction ? editingTransaction.description : '');
-  const [notes, setNotes] = useState<string>(editingTransaction ? (editingTransaction.notes ?? '') : '');
+  const [mode, setMode] = useState<UnifiedEntryMode>(
+    editingRemitPair ? 'remittance' : editingTransaction ? editingTransaction.type : initialMode
+  );
+  const [date, setDate] = useState<string>(initialEditPrimary ? initialEditPrimary.date : getTodayIso());
+  const [currency, setCurrency] = useState<Currency>(
+    initialEditPrimary ? initialEditPrimary.currency : defaultCurrency
+  );
+  const [accountId, setAccountId] = useState<string>(
+    initialEditPrimary ? initialEditPrimary.accountId : ''
+  );
+  const [toAccountId, setToAccountId] = useState<string>(
+    editingTransaction && !editingRemitPair ? (editingTransaction.toAccountId ?? '') : ''
+  );
+  const [categoryId, setCategoryId] = useState<string>(
+    editingTransaction && !editingRemitPair ? (editingTransaction.categoryId ?? '') : ''
+  );
+  const [amount, setAmount] = useState<string>(
+    initialEditPrimary ? String(initialEditPrimary.amount) : ''
+  );
+  const [description, setDescription] = useState<string>(
+    initialEditPrimary ? initialEditPrimary.description : ''
+  );
+  const [notes, setNotes] = useState<string>(
+    editingTransaction
+      ? editingTransaction.type === 'transfer'
+        ? stripFeeNoteTag(editingTransaction.notes)
+        : (initialEditPrimary?.notes ?? '')
+      : ''
+  );
   const [error, setError] = useState<string>('');
+  const [pendingConfirm, setPendingConfirm] = useState<PendingSaveConfirm | null>(null);
+
+  // Lock background scrolling and close confirmation dialog on Escape
+  useEffect(() => {
+    if (!pendingConfirm) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPendingConfirm(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [pendingConfirm]);
 
   // Unified Loan / Investment reference state
   const [selectedRefId, setSelectedRefId] = useState<string>('__new__');
@@ -150,10 +252,15 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     });
   }, [accounts, currency]);
   const [creditBdt, setCreditBdt] = useState<boolean>(true);
-  const [bdtAccountId, setBdtAccountId] = useState<string>(() => targetAccounts[0]?.id ?? '');
-  const [bdtAmount, setBdtAmount] = useState<string>('');
+  const [bdtAccountId, setBdtAccountId] = useState<string>(() =>
+    editingRemitPair ? editingRemitPair.toTx.accountId : ''
+  );
+  const [bdtAmount, setBdtAmount] = useState<string>(() =>
+    editingRemitPair ? String(editingRemitPair.toTx.amount) : ''
+  );
   const selectedTargetAccount = targetAccounts.find((a) => a.id === bdtAccountId);
-  const targetCurrency: Currency = selectedTargetAccount?.currency ?? 'BDT';
+  const targetCurrency: Currency =
+    selectedTargetAccount?.currency ?? editingRemitPair?.toTx.currency ?? 'BDT';
 
   // Automatically match an existing VAT/Tax/Fee category if the user has one (optional — never required!)
   const autoFeeCategory = useMemo(
@@ -166,7 +273,11 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       ),
     [categories]
   );
-  const [transferFeeAmount, setTransferFeeAmount] = useState<string>('');
+  const [transferFeeAmount, setTransferFeeAmount] = useState<string>(() => {
+    if (editingTransferFeeTx) return String(editingTransferFeeTx.amount);
+    if (editingTransaction?.type === 'transfer') return parseFeeFromNotes(editingTransaction.notes);
+    return '';
+  });
 
   const isLoanMode = mode === 'loan_given' || mode === 'loan_taken' || mode === 'loan_repay';
   const isInvMode = mode === 'inv_principal' || mode === 'inv_return' || mode === 'inv_profit' || mode === 'inv_loss';
@@ -191,13 +302,15 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     if (mode === 'income' || mode === 'expense') {
       return categories.filter((c) => {
         if (c.type !== mode) return false;
-        if (!isRemittanceCategoryName(c.name)) return true;
-        // Preserve original category option only when editing a legacy remittance transaction
-        return Boolean(editingTransaction && editingTransaction.categoryId === c.id);
+        const isOrigEdit = Boolean(editingTransaction && editingTransaction.categoryId === c.id);
+        if (isOrigEdit) return true;
+        if (isRemittanceCategoryName(c.name)) return false;
+        if (hiddenCategoryIds.includes(c.id)) return false;
+        return true;
       });
     }
     return [];
-  }, [categories, mode, editingTransaction]);
+  }, [categories, mode, editingTransaction, hiddenCategoryIds]);
 
   const selectedLoan = loans.find((l) => l.id === selectedRefId);
   const selectedInv = investments.find((i) => i.id === selectedRefId);
@@ -207,10 +320,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
 
   const isRemittanceMode = mode === 'remittance';
 
-  const showRemittanceBridge =
-    !editingTransaction &&
-    isRemittanceMode &&
-    targetAccounts.length > 0;
+  const showRemittanceBridge = isRemittanceMode && targetAccounts.length > 0;
 
   const computedExchangeRate = useMemo(() => {
     const fromVal = Number(amount);
@@ -222,8 +332,8 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
   }, [amount, bdtAmount]);
 
   useEffect(() => {
-    if (!targetAccounts.some((a) => a.id === bdtAccountId)) {
-      setBdtAccountId(targetAccounts[0]?.id ?? '');
+    if (bdtAccountId && !targetAccounts.some((a) => a.id === bdtAccountId)) {
+      setBdtAccountId('');
     }
   }, [targetAccounts, bdtAccountId]);
 
@@ -236,15 +346,11 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
       setDate(getTodayIso());
     }
     setCurrency(nextCurrency);
-    const sameCurrAccs = accounts.filter((a) => a.currency === nextCurrency);
-    setAccountId(sameCurrAccs[0]?.id ?? '');
-    setToAccountId(sameCurrAccs[1]?.id ?? '');
-    if (nextMode === 'income' || nextMode === 'expense') {
-      const nextCats = categories.filter((c) => c.type === nextMode && !isRemittanceCategoryName(c.name));
-      setCategoryId(nextCats[0]?.id ?? '');
-    } else {
-      setCategoryId('');
-    }
+    // Reset accounts, categories & reference names to blank "Select..." so users never accidentally reuse previous entries
+    setAccountId('');
+    setToAccountId('');
+    setBdtAccountId('');
+    setCategoryId('');
     setAmount('');
     setBdtAmount('');
     setTransferFeeAmount('');
@@ -255,31 +361,58 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     setDueDate('');
     setNoAccountImpact(false);
     setError('');
-    if (nextMode === 'loan_repay') {
-      const firstOpen = loans.find((l) => l.currency === nextCurrency && computeLoanMetrics(l).remaining > 0.0001);
-      setSelectedRefId(firstOpen?.id ?? '');
-    } else if (nextMode === 'inv_return' || nextMode === 'inv_profit' || nextMode === 'inv_loss') {
-      const firstInv = investments.find((i) => i.currency === nextCurrency);
-      setSelectedRefId(firstInv?.id ?? '');
-    } else {
+    if (nextMode === 'loan_given' || nextMode === 'loan_taken' || nextMode === 'inv_principal') {
       setSelectedRefId('__new__');
+    } else {
+      setSelectedRefId('');
     }
   };
 
   // Sync when editing or navigated from Quick Actions / Loans / Investments
   useEffect(() => {
     if (editingTransaction) {
-      if (hydratedTxIdRef.current !== editingTransaction.id) {
-        hydratedTxIdRef.current = editingTransaction.id;
-        setMode(editingTransaction.type);
-        setDate(editingTransaction.date);
-        setCurrency(editingTransaction.currency);
-        setAccountId(editingTransaction.accountId);
-        setToAccountId(editingTransaction.toAccountId ?? '');
-        setCategoryId(editingTransaction.categoryId ?? '');
-        setAmount(String(editingTransaction.amount));
-        setDescription(editingTransaction.description);
-        setNotes(editingTransaction.notes ?? '');
+      const hydrationKey = editingRemitPair
+        ? `${editingRemitPair.fromTx.id}_${editingRemitPair.toTx.id}`
+        : `${editingTransaction.id}_${editingTransferFeeTx?.id ?? ''}`;
+      if (hydratedTxIdRef.current !== hydrationKey) {
+        hydratedTxIdRef.current = hydrationKey;
+        if (editingRemitPair) {
+          setMode('remittance');
+          setDate(editingRemitPair.fromTx.date);
+          setCurrency(editingRemitPair.fromTx.currency);
+          setAccountId(editingRemitPair.fromTx.accountId);
+          setToAccountId('');
+          setCategoryId('');
+          setAmount(String(editingRemitPair.fromTx.amount));
+          setCreditBdt(true);
+          setBdtAccountId(editingRemitPair.toTx.accountId);
+          setBdtAmount(String(editingRemitPair.toTx.amount));
+          setDescription(editingRemitPair.fromTx.description);
+          setNotes(editingRemitPair.fromTx.notes ?? '');
+          setTransferFeeAmount('');
+        } else {
+          setMode(editingTransaction.type);
+          setDate(editingTransaction.date);
+          setCurrency(editingTransaction.currency);
+          setAccountId(editingTransaction.accountId);
+          setToAccountId(editingTransaction.toAccountId ?? '');
+          setCategoryId(editingTransaction.categoryId ?? '');
+          setAmount(String(editingTransaction.amount));
+          setDescription(editingTransaction.description);
+          if (editingTransaction.type === 'transfer') {
+            setNotes(stripFeeNoteTag(editingTransaction.notes));
+            setTransferFeeAmount(
+              editingTransferFeeTx
+                ? String(editingTransferFeeTx.amount)
+                : parseFeeFromNotes(editingTransaction.notes)
+            );
+          } else {
+            setNotes(editingTransaction.notes ?? '');
+            setTransferFeeAmount('');
+          }
+          setBdtAccountId('');
+          setBdtAmount('');
+        }
         setError('');
       }
       return;
@@ -292,7 +425,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           ? activeCurrencies.find((c) => c !== 'BDT') ?? defaultCurrency
           : defaultCurrency;
       setMode('remittance');
-      resetFormFields('remittance', remitDefaultCurr);
+      resetFormFields('remittance', remitDefaultCurr, true);
       setSelectedRefId('__new__');
       return;
     }
@@ -306,71 +439,44 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     }
 
     setMode(initialMode);
-    resetFormFields(initialMode, nextCurrency);
+    resetFormFields(initialMode, nextCurrency, true);
     if (initialRefId) {
       setSelectedRefId(initialRefId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editingTransaction?.id, initialMode, initialRefId]);
+  }, [editingTransaction?.id, pairedTransaction?.id, editingTransferFeeTx?.id, initialMode, initialRefId]);
 
-  // Keep accounts valid when currency changes (never overwrite original edit values before hydration settles)
+  // Clear invalid non-empty account selections when currency changes (never auto-fill blank placeholders!)
   useEffect(() => {
-    if (editingTransaction && hydratedTxIdRef.current !== editingTransaction.id) return;
-    if (
-      editingTransaction &&
-      currency === editingTransaction.currency &&
-      accountId === editingTransaction.accountId &&
-      accounts.some((a) => a.id === accountId)
-    ) {
-      if (mode === 'transfer') {
-        const toValid = matchingAccounts.some((a) => a.id === toAccountId && a.id !== accountId);
-        if (!toValid) {
-          const alt = matchingAccounts.find((a) => a.id !== accountId);
-          setToAccountId(alt?.id ?? '');
-        }
-      }
-      return;
+    if (editingTransaction) return;
+    if (accountId && !matchingAccounts.some((a) => a.id === accountId)) {
+      setAccountId('');
     }
-
-    const valid = matchingAccounts.some((a) => a.id === accountId);
-    const nextPrimary = valid ? accountId : matchingAccounts[0]?.id ?? '';
-    if (!valid && matchingAccounts.length > 0) setAccountId(nextPrimary);
-    if (mode === 'transfer') {
-      const toValid = matchingAccounts.some((a) => a.id === toAccountId && a.id !== nextPrimary);
-      if (!toValid) {
-        const alt = matchingAccounts.find((a) => a.id !== nextPrimary);
-        setToAccountId(alt?.id ?? '');
-      }
+    if (mode === 'transfer' && toAccountId && (!matchingAccounts.some((a) => a.id === toAccountId) || toAccountId === accountId)) {
+      setToAccountId('');
     }
-  }, [currency, matchingAccounts, accountId, toAccountId, mode, editingTransaction, accounts]);
+  }, [currency, matchingAccounts, accountId, toAccountId, mode, editingTransaction]);
 
-  // Keep category valid for income/expense (preserve original edit category if it exists)
+  // Clear invalid non-empty category selection when switching modes (never auto-fill blank placeholders!)
   useEffect(() => {
-    if (editingTransaction && hydratedTxIdRef.current !== editingTransaction.id) return;
-    if (mode === 'income' || mode === 'expense') {
-      if (
-        editingTransaction &&
-        categoryId === (editingTransaction.categoryId ?? '') &&
-        (!categoryId || categories.some((c) => c.id === categoryId))
-      ) {
-        return;
-      }
-      if (!matchingCategories.some((c) => c.id === categoryId) && matchingCategories.length > 0) {
-        setCategoryId(matchingCategories[0]?.id ?? '');
+    if (editingTransaction) return;
+    if ((mode === 'income' || mode === 'expense') && categoryId) {
+      if (!matchingCategories.some((c) => c.id === categoryId)) {
+        setCategoryId('');
       }
     }
-  }, [mode, matchingCategories, categoryId, editingTransaction, categories]);
+  }, [mode, matchingCategories, categoryId, editingTransaction]);
 
-  // Keep reference selector valid when switching modes or currency
+  // Keep reference selector valid when switching modes or currency (never auto-select first item over blank)
   useEffect(() => {
     if (editingTransaction) return;
     if (mode === 'loan_repay') {
-      if (!matchingLoans.some((l) => l.id === selectedRefId)) {
-        setSelectedRefId(matchingLoans[0]?.id ?? '');
+      if (selectedRefId && !matchingLoans.some((l) => l.id === selectedRefId)) {
+        setSelectedRefId('');
       }
     } else if (mode === 'inv_return' || mode === 'inv_profit' || mode === 'inv_loss') {
-      if (!matchingInvestments.some((i) => i.id === selectedRefId)) {
-        setSelectedRefId(matchingInvestments[0]?.id ?? '');
+      if (selectedRefId && !matchingInvestments.some((i) => i.id === selectedRefId)) {
+        setSelectedRefId('');
       }
     } else if (mode === 'loan_given' || mode === 'loan_taken') {
       if (selectedRefId !== '__new__' && !matchingLoans.some((l) => l.id === selectedRefId)) {
@@ -415,7 +521,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         return `${accName} (-) → ${isBn ? 'রেমিট্যান্স' : 'Remittance'}`;
       case 'transfer': {
         const feeVal = Number(transferFeeAmount);
-        if (!editingTransaction && Number.isFinite(feeVal) && feeVal > 0) {
+        if (Number.isFinite(feeVal) && feeVal > 0) {
           const feeLabel = autoFeeCategory?.name ?? (isBn ? 'ভ্যাট/ট্যাক্স ও ফি' : 'VAT / Transfer Fee');
           return `${accName} (-) ${amount || '0'} → ${toName} (+)  |  ${accName} (-) ${transferFeeAmount} → ${feeLabel}`;
         }
@@ -478,8 +584,113 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
     }
 
     const rounded = Math.round(parsedAmount * 100) / 100;
+    const txDate = date || getTodayIso();
+    const modeLabel = isBn ? MODE_LABELS[mode].bn : MODE_LABELS[mode].en;
+    const baseConfirmRows = (extraRows: Array<{ label: string; value: string; accent?: boolean }>) => [
+      { label: isBn ? 'ধরন' : 'Type', value: modeLabel },
+      { label: isBn ? 'তারিখ' : 'Date', value: txDate },
+      ...extraRows,
+      ...(description.trim()
+        ? [{ label: isBn ? 'বিবরণ' : 'Description', value: description.trim() }]
+        : []),
+      ...(notes.trim()
+        ? [{ label: isBn ? 'নোট' : 'Notes', value: notes.trim() }]
+        : []),
+    ];
 
-    // Editing an existing standard transaction
+    const openConfirm = (
+      isUpdate: boolean,
+      rows: Array<{ label: string; value: string; accent?: boolean }>,
+      execute: () => void
+    ) => {
+      setPendingConfirm({
+        title: isUpdate
+          ? isBn
+            ? 'আপডেট নিশ্চিত করুন'
+            : 'Confirm Update'
+          : isBn
+            ? 'সংরক্ষণের আগে তথ্য যাচাই করুন'
+            : 'Confirm Details Before Saving',
+        rows,
+        confirmLabel: isUpdate
+          ? isBn
+            ? 'ওকে, আপডেট করুন'
+            : 'OK, Update'
+          : isBn
+            ? 'ওকে, সেভ করুন'
+            : 'OK, Save',
+        execute: () => {
+          setPendingConfirm(null);
+          execute();
+        },
+      });
+    };
+
+    // Editing a linked Cross-Currency Remittance pair (updates BOTH sender & receiver!)
+    if (editingRemitPair && onUpdateRemittancePair) {
+      const targetAcc = targetAccounts.find((a) => a.id === bdtAccountId);
+      const parsedTarget = Number(bdtAmount);
+      if (!targetAcc) {
+        setError(
+          isBn ? 'গন্তব্য ব্যাংক/ওয়ালেট নির্বাচন করুন।' : 'Please select a destination account.'
+        );
+        return;
+      }
+      if (!Number.isFinite(parsedTarget) || parsedTarget <= 0) {
+        setError(
+          isBn
+            ? `প্রাপ্ত সঠিক ${targetAcc.currency} পরিমাণ লিখুন।`
+            : `Please enter a valid ${targetAcc.currency} amount received.`
+        );
+        return;
+      }
+      const roundedTarget = Math.round(parsedTarget * 100) / 100;
+      const rate = Math.round((roundedTarget / rounded) * 10000) / 10000;
+      const defaultLabel = isBn ? 'রেমিট্যান্স' : 'Remittance';
+      const finalDesc =
+        description.trim() || `${defaultLabel} (${fromAcc.name} → ${targetAcc.name})`;
+
+      openConfirm(
+        true,
+        baseConfirmRows([
+          { label: isBn ? 'প্রেরক একাউন্ট' : 'From Account', value: `${fromAcc.name} (${currency})` },
+          {
+            label: isBn ? 'প্রেরিত পরিমাণ' : 'Sent Amount',
+            value: formatMoney(rounded, currency),
+            accent: true,
+          },
+          {
+            label: isBn ? 'প্রাপক একাউন্ট' : 'To Account',
+            value: `${targetAcc.name} (${targetAcc.currency})`,
+          },
+          {
+            label: isBn ? 'প্রাপ্ত পরিমাণ' : 'Received Amount',
+            value: formatMoney(roundedTarget, targetAcc.currency),
+            accent: true,
+          },
+          { label: isBn ? 'রেট' : 'Rate', value: `1 ${currency} = ${rate} ${targetAcc.currency}` },
+        ]),
+        () => {
+          onUpdateRemittancePair({
+            fromTxId: editingRemitPair.fromTx.id,
+            toTxId: editingRemitPair.toTx.id,
+            date: txDate,
+            fromCurrency: currency,
+            fromAccountId: fromAcc.id,
+            fromAmount: rounded,
+            toCurrency: targetAcc.currency,
+            toAccountId: targetAcc.id,
+            toAmount: roundedTarget,
+            description: finalDesc,
+            notes: notes.trim() || undefined,
+          });
+          onCancelEdit();
+        }
+      );
+      return;
+    }
+
+    // Editing an existing standard transaction (including Transfer with linked VAT/Fee!)
     if (editingTransaction) {
       if (mode === 'transfer') {
         const toAcc = accounts.find((a) => a.id === toAccountId);
@@ -491,27 +702,141 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           setError(t.form.sameCurrencyError);
           return;
         }
+        const trimmedFee = transferFeeAmount.trim();
+        const parsedFee = trimmedFee ? Number(trimmedFee) : 0;
+        if (trimmedFee && (!Number.isFinite(parsedFee) || parsedFee < 0)) {
+          setError(
+            isBn
+              ? 'সঠিক ট্রান্সফার ফি / ভ্যাট পরিমাণ লিখুন।'
+              : 'Please enter a valid transfer fee / VAT amount.'
+          );
+          return;
+        }
+        const roundedFee = parsedFee > 0 ? Math.round(parsedFee * 100) / 100 : 0;
+        const feeLabel =
+          autoFeeCategory?.name ??
+          (isBn ? 'ভ্যাট / ট্যাক্স (ট্রান্সফার ফি)' : 'VAT / Transfer Fee');
+        const trimmedNotes = stripFeeNoteTag(notes.trim());
+        const feeNoteTag =
+          roundedFee > 0
+            ? isBn
+              ? `ভ্যাট/ফি: ${roundedFee} ${currency}`
+              : `VAT/Fee: ${roundedFee} ${currency}`
+            : '';
+        const finalNotes = feeNoteTag
+          ? trimmedNotes
+            ? `${trimmedNotes} · ${feeNoteTag}`
+            : feeNoteTag
+          : trimmedNotes || undefined;
+        const fallbackDesc = `${fromAcc.name} → ${toAcc.name}`;
+        const finalDesc = description.trim() || fallbackDesc;
+
+        openConfirm(
+          true,
+          baseConfirmRows([
+            { label: isBn ? 'উৎস একাউন্ট' : 'From Account', value: `${fromAcc.name} (${currency})` },
+            { label: isBn ? 'গন্তব্য একাউন্ট' : 'To Account', value: `${toAcc.name} (${currency})` },
+            {
+              label: isBn ? 'ট্রান্সফার পরিমাণ' : 'Amount',
+              value: formatMoney(rounded, currency),
+              accent: true,
+            },
+            ...(roundedFee > 0
+              ? [{ label: isBn ? 'ভ্যাট/ফি' : 'VAT / Fee', value: formatMoney(roundedFee, currency) }]
+              : editingTransferFeeTx
+                ? [{ label: isBn ? 'ভ্যাট/ফি' : 'VAT / Fee', value: isBn ? 'মুছে ফেলা হবে' : 'Removed' }]
+                : []),
+          ]),
+          () => {
+            if (onUpdateTransferWithFee) {
+              onUpdateTransferWithFee({
+                transferId: editingTransaction.id,
+                existingFeeTxId: editingTransferFeeTx?.id,
+                transfer: {
+                  type: 'transfer',
+                  date: txDate,
+                  currency,
+                  accountId: fromAcc.id,
+                  toAccountId: toAcc.id,
+                  amount: rounded,
+                  description: finalDesc,
+                  notes: finalNotes,
+                },
+                feeExpense:
+                  roundedFee > 0
+                    ? {
+                        type: 'expense',
+                        date: txDate,
+                        currency,
+                        accountId: fromAcc.id,
+                        categoryId: autoFeeCategory?.id,
+                        amount: roundedFee,
+                        description: description.trim()
+                          ? `${description.trim()} · ${feeLabel}`
+                          : `${feeLabel} · ${fromAcc.name} → ${toAcc.name}`,
+                        notes: trimmedNotes || undefined,
+                      }
+                    : null,
+              });
+            } else {
+              onSaveStandard(
+                {
+                  type: 'transfer',
+                  date: txDate,
+                  currency,
+                  accountId: fromAcc.id,
+                  toAccountId: toAcc.id,
+                  amount: rounded,
+                  description: finalDesc,
+                  notes: finalNotes,
+                },
+                editingTransaction.id
+              );
+            }
+            onCancelEdit();
+          }
+        );
+        return;
+      }
+
+      if ((mode === 'income' || mode === 'expense') && !categoryId) {
+        setError(isBn ? 'একটি ক্যাটাগরি নির্বাচন করুন।' : 'Please select a category.');
+        return;
       }
       const fallbackDesc =
-        mode === 'transfer'
-          ? `${fromAcc.name} → ${accounts.find((a) => a.id === toAccountId)?.name ?? ''}`
-          : selectedCategory?.name ?? (mode === 'income' ? t.actions.income : t.actions.expense);
+        selectedCategory?.name ?? (mode === 'income' ? t.actions.income : t.actions.expense);
+      const finalDesc = description.trim() || fallbackDesc;
 
-      onSaveStandard(
-        {
-          type: mode === 'income' || mode === 'transfer' ? mode : 'expense',
-          date: date || getTodayIso(),
-          currency,
-          accountId: fromAcc.id,
-          toAccountId: mode === 'transfer' ? toAccountId : undefined,
-          categoryId: mode === 'transfer' ? undefined : categoryId || undefined,
-          amount: rounded,
-          description: description.trim() || fallbackDesc,
-          notes: notes.trim() || undefined,
-        },
-        editingTransaction.id
+      openConfirm(
+        true,
+        baseConfirmRows([
+          { label: isBn ? 'একাউন্ট' : 'Account', value: `${fromAcc.name} (${currency})` },
+          ...(selectedCategory
+            ? [{ label: isBn ? 'ক্যাটাগরি' : 'Category', value: selectedCategory.name }]
+            : []),
+          {
+            label: isBn ? 'পরিমাণ' : 'Amount',
+            value: formatMoney(rounded, currency),
+            accent: true,
+          },
+        ]),
+        () => {
+          onSaveStandard(
+            {
+              type: mode === 'income' ? 'income' : 'expense',
+              date: txDate,
+              currency,
+              accountId: fromAcc.id,
+              categoryId: categoryId || undefined,
+              amount: rounded,
+              description: finalDesc,
+              notes: notes.trim() || undefined,
+            },
+            editingTransaction.id
+          );
+          onCancelEdit();
+        }
       );
-      resetFormFields(mode, currency);
       return;
     }
 
@@ -537,18 +862,44 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           );
           return;
         }
-        onSaveRemittancePair({
-          date: date || getTodayIso(),
-          fromCurrency: currency,
-          fromAccountId: fromAcc.id,
-          fromAmount: rounded,
-          toCurrency: targetAcc.currency,
-          toAccountId: targetAcc.id,
-          toAmount: Math.round(parsedTarget * 100) / 100,
-          description: description.trim() || `${defaultLabel} (${fromAcc.name} → ${targetAcc.name})`,
-          notes: notes.trim() || undefined,
-        });
-        resetFormFields('remittance', currency, true);
+        const roundedTarget = Math.round(parsedTarget * 100) / 100;
+        const rate = Math.round((roundedTarget / rounded) * 10000) / 10000;
+        openConfirm(
+          false,
+          baseConfirmRows([
+            { label: isBn ? 'প্রেরক একাউন্ট' : 'From Account', value: `${fromAcc.name} (${currency})` },
+            {
+              label: isBn ? 'প্রেরিত পরিমাণ' : 'Sent Amount',
+              value: formatMoney(rounded, currency),
+              accent: true,
+            },
+            {
+              label: isBn ? 'গন্তব্য একাউন্ট' : 'To Account',
+              value: `${targetAcc.name} (${targetAcc.currency})`,
+            },
+            {
+              label: isBn ? 'প্রাপ্ত পরিমাণ' : 'Received Amount',
+              value: formatMoney(roundedTarget, targetAcc.currency),
+              accent: true,
+            },
+            { label: isBn ? 'রেট' : 'Rate', value: `1 ${currency} = ${rate} ${targetAcc.currency}` },
+          ]),
+          () => {
+            onSaveRemittancePair({
+              date: txDate,
+              fromCurrency: currency,
+              fromAccountId: fromAcc.id,
+              fromAmount: rounded,
+              toCurrency: targetAcc.currency,
+              toAccountId: targetAcc.id,
+              toAmount: roundedTarget,
+              description:
+                description.trim() || `${defaultLabel} (${fromAcc.name} → ${targetAcc.name})`,
+              notes: notes.trim() || undefined,
+            });
+            resetFormFields('remittance', currency, true);
+          }
+        );
         return;
       }
 
@@ -558,16 +909,29 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           ? rawDesc
           : `${defaultLabel} · ${rawDesc}`
         : `${defaultLabel} · ${fromAcc.name}`;
-      onSaveStandard({
-        type: 'expense',
-        date: date || getTodayIso(),
-        currency,
-        accountId: fromAcc.id,
-        amount: rounded,
-        description: remitDesc,
-        notes: notes.trim() || undefined,
-      });
-      resetFormFields('remittance', currency, true);
+      openConfirm(
+        false,
+        baseConfirmRows([
+          { label: isBn ? 'প্রেরক একাউন্ট' : 'From Account', value: `${fromAcc.name} (${currency})` },
+          {
+            label: isBn ? 'পরিমাণ' : 'Amount',
+            value: formatMoney(rounded, currency),
+            accent: true,
+          },
+        ]),
+        () => {
+          onSaveStandard({
+            type: 'expense',
+            date: txDate,
+            currency,
+            accountId: fromAcc.id,
+            amount: rounded,
+            description: remitDesc,
+            notes: notes.trim() || undefined,
+          });
+          resetFormFields('remittance', currency, true);
+        }
+      );
       return;
     }
 
@@ -583,126 +947,229 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           setError(t.form.sameCurrencyError);
           return;
         }
+        if (transferFeeAmount.trim()) {
+          const parsedFee = Number(transferFeeAmount);
+          if (!Number.isFinite(parsedFee) || parsedFee < 0) {
+            setError(
+              isBn
+                ? 'সঠিক ট্রান্সফার ফি / ভ্যাট পরিমাণ লিখুন।'
+                : 'Please enter a valid transfer fee / VAT amount.'
+            );
+            return;
+          }
+          if (parsedFee > 0) {
+            const roundedFee = Math.round(parsedFee * 100) / 100;
+            const feeLabel =
+              autoFeeCategory?.name ??
+              (isBn ? 'ভ্যাট / ট্যাক্স (ট্রান্সফার ফি)' : 'VAT / Transfer Fee');
+            const feeNoteTag = isBn
+              ? `ভ্যাট/ফি: ${roundedFee} ${currency}`
+              : `VAT/Fee: ${roundedFee} ${currency}`;
+            const trimmedNotes = notes.trim();
+            const fallbackDesc = `${fromAcc.name} → ${toAcc.name}`;
+            const transferTx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'> = {
+              type: 'transfer',
+              date: txDate,
+              currency,
+              accountId: fromAcc.id,
+              toAccountId: toAcc.id,
+              amount: rounded,
+              description: description.trim() || fallbackDesc,
+              notes: trimmedNotes ? `${trimmedNotes} · ${feeNoteTag}` : feeNoteTag,
+            };
+            const feeTx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'> = {
+              type: 'expense',
+              date: txDate,
+              currency,
+              accountId: fromAcc.id,
+              categoryId: autoFeeCategory?.id,
+              amount: roundedFee,
+              description: description.trim()
+                ? `${description.trim()} · ${feeLabel}`
+                : `${feeLabel} · ${fromAcc.name} → ${toAcc.name}`,
+              notes: trimmedNotes || undefined,
+            };
+            openConfirm(
+              false,
+              baseConfirmRows([
+                { label: isBn ? 'উৎস একাউন্ট' : 'From Account', value: `${fromAcc.name} (${currency})` },
+                { label: isBn ? 'গন্তব্য একাউন্ট' : 'To Account', value: `${toAcc.name} (${currency})` },
+                {
+                  label: isBn ? 'ট্রান্সফার পরিমাণ' : 'Transfer Amount',
+                  value: formatMoney(rounded, currency),
+                  accent: true,
+                },
+                {
+                  label: isBn ? 'ভ্যাট/ফি' : 'VAT / Fee',
+                  value: formatMoney(roundedFee, currency),
+                },
+              ]),
+              () => {
+                if (onSaveTransferWithFee) {
+                  onSaveTransferWithFee({ transfer: transferTx, feeExpense: feeTx });
+                } else {
+                  onSaveStandard(transferTx);
+                  onSaveStandard(feeTx);
+                }
+                resetFormFields(mode, currency, true);
+              }
+            );
+            return;
+          }
+        }
+
+        const fallbackDesc = `${fromAcc.name} → ${toAcc.name}`;
+        openConfirm(
+          false,
+          baseConfirmRows([
+            { label: isBn ? 'উৎস একাউন্ট' : 'From Account', value: `${fromAcc.name} (${currency})` },
+            { label: isBn ? 'গন্তব্য একাউন্ট' : 'To Account', value: `${toAcc.name} (${currency})` },
+            {
+              label: isBn ? 'পরিমাণ' : 'Amount',
+              value: formatMoney(rounded, currency),
+              accent: true,
+            },
+          ]),
+          () => {
+            onSaveStandard({
+              type: 'transfer',
+              date: txDate,
+              currency,
+              accountId: fromAcc.id,
+              toAccountId: toAcc.id,
+              amount: rounded,
+              description: description.trim() || fallbackDesc,
+              notes: notes.trim() || undefined,
+            });
+            resetFormFields(mode, currency, true);
+          }
+        );
+        return;
+      }
+
+      if (!categoryId) {
+        setError(isBn ? 'একটি ক্যাটাগরি নির্বাচন করুন।' : 'Please select a category.');
+        return;
       }
       const fallbackDesc =
-        mode === 'transfer'
-          ? `${fromAcc.name} → ${accounts.find((a) => a.id === toAccountId)?.name ?? ''}`
-          : selectedCategory?.name ?? (mode === 'income' ? t.actions.income : t.actions.expense);
-
-      if (mode === 'transfer' && transferFeeAmount.trim()) {
-        const parsedFee = Number(transferFeeAmount);
-        if (!Number.isFinite(parsedFee) || parsedFee < 0) {
-          setError(
-            isBn
-              ? 'সঠিক ট্রান্সফার ফি / ভ্যাট পরিমাণ লিখুন।'
-              : 'Please enter a valid transfer fee / VAT amount.'
-          );
-          return;
-        }
-        if (parsedFee > 0) {
-          const roundedFee = Math.round(parsedFee * 100) / 100;
-          const feeLabel = autoFeeCategory?.name ?? (isBn ? 'ভ্যাট / ট্যাক্স (ট্রান্সফার ফি)' : 'VAT / Transfer Fee');
-          const toAccName = accounts.find((a) => a.id === toAccountId)?.name ?? '';
-          const feeNoteTag = isBn
-            ? `ভ্যাট/ফি: ${roundedFee} ${currency}`
-            : `VAT/Fee: ${roundedFee} ${currency}`;
-          const trimmedNotes = notes.trim();
-          const transferTx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'> = {
-            type: 'transfer',
-            date: date || getTodayIso(),
+        selectedCategory?.name ?? (mode === 'income' ? t.actions.income : t.actions.expense);
+      openConfirm(
+        false,
+        baseConfirmRows([
+          { label: isBn ? 'একাউন্ট' : 'Account', value: `${fromAcc.name} (${currency})` },
+          ...(selectedCategory
+            ? [{ label: isBn ? 'ক্যাটাগরি' : 'Category', value: selectedCategory.name }]
+            : []),
+          {
+            label: isBn ? 'পরিমাণ' : 'Amount',
+            value: formatMoney(rounded, currency),
+            accent: true,
+          },
+        ]),
+        () => {
+          onSaveStandard({
+            type: mode,
+            date: txDate,
             currency,
             accountId: fromAcc.id,
-            toAccountId,
+            categoryId: categoryId || undefined,
             amount: rounded,
             description: description.trim() || fallbackDesc,
-            notes: trimmedNotes ? `${trimmedNotes} · ${feeNoteTag}` : feeNoteTag,
-          };
-          const feeTx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'> = {
-            type: 'expense',
-            date: date || getTodayIso(),
-            currency,
-            accountId: fromAcc.id,
-            categoryId: autoFeeCategory?.id,
-            amount: roundedFee,
-            description: description.trim()
-              ? `${description.trim()} · ${feeLabel}`
-              : `${feeLabel} · ${fromAcc.name} → ${toAccName}`,
-            notes: trimmedNotes || undefined,
-          };
-          if (onSaveTransferWithFee) {
-            onSaveTransferWithFee({ transfer: transferTx, feeExpense: feeTx });
-          } else {
-            onSaveStandard(transferTx);
-            onSaveStandard(feeTx);
-          }
+            notes: notes.trim() || undefined,
+          });
           resetFormFields(mode, currency, true);
-          return;
         }
-      }
-
-      onSaveStandard({
-        type: mode,
-        date: date || getTodayIso(),
-        currency,
-        accountId: fromAcc.id,
-        toAccountId: mode === 'transfer' ? toAccountId : undefined,
-        categoryId: mode === 'transfer' ? undefined : categoryId || undefined,
-        amount: rounded,
-        description: description.trim() || fallbackDesc,
-        notes: notes.trim() || undefined,
-      });
-      resetFormFields(mode, currency, true);
+      );
       return;
     }
 
     // Linked Loan modes
     if (mode === 'loan_given' || mode === 'loan_taken') {
       if (selectedRefId === '__new__' && !newRefName.trim()) {
-        setError(isBn ? 'ব্যক্তির নাম লিখুন (যাকে লোন দিচ্ছেন / যার কাছ থেকে নিচ্ছেন)।' : 'Please enter the person or lender name.');
+        setError(
+          isBn
+            ? 'ব্যক্তির নাম লিখুন (যাকে লোন দিচ্ছেন / যার কাছ থেকে নিচ্ছেন)।'
+            : 'Please enter the person or lender name.'
+        );
         return;
       }
-      const refNameFinal = selectedRefId === '__new__' ? newRefName.trim() : selectedLoan?.counterparty ?? '';
-      onSaveUnified({
-        mode,
-        date: date || getTodayIso(),
-        currency,
-        accountId: fromAcc.id,
-        categoryId: resolveDefaultCategoryId(mode),
-        amount: rounded,
-        description:
-          description.trim() ||
-          (mode === 'loan_given' ? `Loan given to ${refNameFinal}` : `Loan taken from ${refNameFinal}`),
-        notes: notes.trim() || undefined,
-        refId: selectedRefId,
-        refName: refNameFinal,
-        dueDate: dueDate || undefined,
-      });
-      resetFormFields(mode, currency, true);
+      const refNameFinal =
+        selectedRefId === '__new__' ? newRefName.trim() : selectedLoan?.counterparty ?? '';
+      openConfirm(
+        false,
+        baseConfirmRows([
+          { label: isBn ? 'একাউন্ট' : 'Account', value: `${fromAcc.name} (${currency})` },
+          { label: isBn ? 'ব্যক্তি' : 'Person', value: refNameFinal },
+          {
+            label: isBn ? 'পরিমাণ' : 'Amount',
+            value: formatMoney(rounded, currency),
+            accent: true,
+          },
+        ]),
+        () => {
+          onSaveUnified({
+            mode,
+            date: txDate,
+            currency,
+            accountId: fromAcc.id,
+            categoryId: resolveDefaultCategoryId(mode),
+            amount: rounded,
+            description:
+              description.trim() ||
+              (mode === 'loan_given'
+                ? `Loan given to ${refNameFinal}`
+                : `Loan taken from ${refNameFinal}`),
+            notes: notes.trim() || undefined,
+            refId: selectedRefId,
+            refName: refNameFinal,
+            dueDate: dueDate || undefined,
+          });
+          resetFormFields(mode, currency, true);
+        }
+      );
       return;
     }
 
     if (mode === 'loan_repay') {
       if (!selectedLoan) {
-        setError(isBn ? 'পরিশোধের জন্য একটি চালু লোন নির্বাচন করুন।' : 'Please select an active loan to repay.');
+        setError(
+          isBn
+            ? 'পরিশোধের জন্য একটি চালু লোন নির্বাচন করুন।'
+            : 'Please select an active loan to repay.'
+        );
         return;
       }
-      onSaveUnified({
-        mode,
-        date: date || getTodayIso(),
-        currency,
-        accountId: fromAcc.id,
-        categoryId: resolveDefaultCategoryId(mode),
-        amount: rounded,
-        description:
-          description.trim() ||
-          (selectedLoan.direction === 'given'
-            ? `Loan repayment from ${selectedLoan.counterparty}`
-            : `Loan repayment to ${selectedLoan.counterparty}`),
-        notes: notes.trim() || undefined,
-        refId: selectedLoan.id,
-        refName: selectedLoan.counterparty,
-      });
-      resetFormFields(mode, currency, true);
+      openConfirm(
+        false,
+        baseConfirmRows([
+          { label: isBn ? 'একাউন্ট' : 'Account', value: `${fromAcc.name} (${currency})` },
+          { label: isBn ? 'ব্যক্তি' : 'Person', value: selectedLoan.counterparty },
+          {
+            label: isBn ? 'পরিমাণ' : 'Amount',
+            value: formatMoney(rounded, currency),
+            accent: true,
+          },
+        ]),
+        () => {
+          onSaveUnified({
+            mode,
+            date: txDate,
+            currency,
+            accountId: fromAcc.id,
+            categoryId: resolveDefaultCategoryId(mode),
+            amount: rounded,
+            description:
+              description.trim() ||
+              (selectedLoan.direction === 'given'
+                ? `Loan repayment from ${selectedLoan.counterparty}`
+                : `Loan repayment to ${selectedLoan.counterparty}`),
+            notes: notes.trim() || undefined,
+            refId: selectedLoan.id,
+            refName: selectedLoan.counterparty,
+          });
+          resetFormFields(mode, currency, true);
+        }
+      );
       return;
     }
 
@@ -712,28 +1179,45 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         setError(isBn ? 'বিনিয়োগের নাম লিখুন।' : 'Please enter the investment name.');
         return;
       }
-      const refNameFinal = selectedRefId === '__new__' ? newRefName.trim() : selectedInv?.name ?? '';
-      onSaveUnified({
-        mode,
-        date: date || getTodayIso(),
-        currency,
-        accountId: fromAcc.id,
-        categoryId: resolveDefaultCategoryId(mode),
-        amount: rounded,
-        description: description.trim() || `Investment in ${refNameFinal}`,
-        notes: notes.trim() || undefined,
-        refId: selectedRefId,
-        refName: refNameFinal,
-        organization: organization.trim() || undefined,
-        investmentCategory: invCategory,
-      });
-      resetFormFields(mode, currency, true);
+      const refNameFinal =
+        selectedRefId === '__new__' ? newRefName.trim() : selectedInv?.name ?? '';
+      openConfirm(
+        false,
+        baseConfirmRows([
+          { label: isBn ? 'একাউন্ট' : 'Account', value: `${fromAcc.name} (${currency})` },
+          { label: isBn ? 'বিনিয়োগ' : 'Investment', value: refNameFinal },
+          {
+            label: isBn ? 'পরিমাণ' : 'Amount',
+            value: formatMoney(rounded, currency),
+            accent: true,
+          },
+        ]),
+        () => {
+          onSaveUnified({
+            mode,
+            date: txDate,
+            currency,
+            accountId: fromAcc.id,
+            categoryId: resolveDefaultCategoryId(mode),
+            amount: rounded,
+            description: description.trim() || `Investment in ${refNameFinal}`,
+            notes: notes.trim() || undefined,
+            refId: selectedRefId,
+            refName: refNameFinal,
+            organization: organization.trim() || undefined,
+            investmentCategory: invCategory,
+          });
+          resetFormFields(mode, currency, true);
+        }
+      );
       return;
     }
 
     if (mode === 'inv_return' || mode === 'inv_profit' || mode === 'inv_loss') {
       if (!selectedInv) {
-        setError(isBn ? 'একটি বিনিয়োগ রেফারেন্স নির্বাচন করুন।' : 'Please select an investment reference.');
+        setError(
+          isBn ? 'একটি বিনিয়োগ রেফারেন্স নির্বাচন করুন।' : 'Please select an investment reference.'
+        );
         return;
       }
       const defaultDesc =
@@ -742,20 +1226,34 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           : mode === 'inv_profit'
             ? `Profit · ${selectedInv.name}`
             : `Loss · ${selectedInv.name}`;
-      onSaveUnified({
-        mode,
-        date: date || getTodayIso(),
-        currency,
-        accountId: fromAcc.id,
-        categoryId: resolveDefaultCategoryId(mode),
-        amount: rounded,
-        description: description.trim() || defaultDesc,
-        notes: notes.trim() || undefined,
-        refId: selectedInv.id,
-        refName: selectedInv.name,
-        noAccountImpact: mode === 'inv_loss' ? noAccountImpact : false,
-      });
-      resetFormFields(mode, currency, true);
+      openConfirm(
+        false,
+        baseConfirmRows([
+          { label: isBn ? 'একাউন্ট' : 'Account', value: `${fromAcc.name} (${currency})` },
+          { label: isBn ? 'বিনিয়োগ' : 'Investment', value: selectedInv.name },
+          {
+            label: isBn ? 'পরিমাণ' : 'Amount',
+            value: formatMoney(rounded, currency),
+            accent: true,
+          },
+        ]),
+        () => {
+          onSaveUnified({
+            mode,
+            date: txDate,
+            currency,
+            accountId: fromAcc.id,
+            categoryId: resolveDefaultCategoryId(mode),
+            amount: rounded,
+            description: description.trim() || defaultDesc,
+            notes: notes.trim() || undefined,
+            refId: selectedInv.id,
+            refName: selectedInv.name,
+            noAccountImpact: mode === 'inv_loss' ? noAccountImpact : false,
+          });
+          resetFormFields(mode, currency, true);
+        }
+      );
     }
   };
 
@@ -831,43 +1329,64 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
 
       {editingTransaction && (
         <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-900/70 dark:bg-amber-950/35 dark:text-amber-200">
-          <span className="font-semibold">
-            {isBn ? 'মূল রেকর্ড: ' : 'Original Record: '}
-          </span>
-          <span className="font-medium">{editingTransaction.description}</span>
-          {' · '}
-          <span className="font-mono font-semibold tabular-nums">
-            {formatMoney(editingTransaction.amount, editingTransaction.currency)}
-          </span>
-          {' · '}
-          <span className="font-mono">{editingTransaction.date}</span>
+          {editingRemitPair ? (
+            <>
+              <span className="font-semibold">
+                {isBn
+                  ? 'রেমিট্যান্স এডিট (প্রেরক ও প্রাপক একসাথে আপডেট হবে): '
+                  : 'Editing Remittance Pair (both sides update together): '}
+              </span>
+              <span className="font-mono font-semibold tabular-nums">
+                {formatMoney(editingRemitPair.fromTx.amount, editingRemitPair.fromTx.currency)}
+                {' → '}
+                {formatMoney(editingRemitPair.toTx.amount, editingRemitPair.toTx.currency)}
+              </span>
+              {' · '}
+              <span className="font-mono">{editingRemitPair.fromTx.date}</span>
+            </>
+          ) : (
+            <>
+              <span className="font-semibold">
+                {isBn ? 'মূল রেকর্ড: ' : 'Original Record: '}
+              </span>
+              <span className="font-medium">{editingTransaction.description}</span>
+              {' · '}
+              <span className="font-mono font-semibold tabular-nums">
+                {formatMoney(editingTransaction.amount, editingTransaction.currency)}
+              </span>
+              {' · '}
+              <span className="font-mono">{editingTransaction.date}</span>
+            </>
+          )}
         </div>
       )}
 
-      {/* Core type selector */}
+      {/* Core type selector (hidden when editing a linked Remittance pair so the pair stays intact) */}
       <div className="space-y-2.5">
-        <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-neutral-200/70 p-1.5 dark:bg-neutral-800/80">
-          {coreModes.map((item) => {
-            const Icon = item.icon;
-            const active = mode === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setMode(item.id);
-                  setError('');
-                }}
-                className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold transition-colors whitespace-nowrap sm:text-sm ${
-                  active ? `${item.activeCls} shadow-xs` : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{isBn ? MODE_LABELS[item.id].bn : MODE_LABELS[item.id].en}</span>
-              </button>
-            );
-          })}
-        </div>
+        {!editingRemitPair && (
+          <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-neutral-200/70 p-1.5 dark:bg-neutral-800/80">
+            {coreModes.map((item) => {
+              const Icon = item.icon;
+              const active = mode === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setMode(item.id);
+                    setError('');
+                  }}
+                  className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold transition-colors whitespace-nowrap sm:text-sm ${
+                    active ? `${item.activeCls} shadow-xs` : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{isBn ? MODE_LABELS[item.id].bn : MODE_LABELS[item.id].en}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Linked Loan & Investment selector (hidden when editing a legacy plain tx) */}
         {!editingTransaction && (
@@ -1043,6 +1562,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                 className={inputClass}
                 required
               >
+                <option value="">{isBn ? '— একাউন্ট নির্বাচন করুন —' : '— Select Account —'}</option>
                 {matchingAccounts.map((acc) => (
                   <option key={acc.id} value={acc.id}>
                     {acc.name} ({acc.currency})
@@ -1061,6 +1581,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                 className={inputClass}
                 required
               >
+                <option value="">{isBn ? '— গন্তব্য নির্বাচন করুন —' : '— Select Destination —'}</option>
                 {matchingAccounts
                   .filter((a) => a.id !== accountId)
                   .map((acc) => (
@@ -1085,6 +1606,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                 disabled={mode === 'inv_loss' && noAccountImpact}
                 required
               >
+                <option value="">{isBn ? '— একাউন্ট নির্বাচন করুন —' : '— Select Account —'}</option>
                 {matchingAccounts.map((acc) => (
                   <option key={acc.id} value={acc.id}>
                     {acc.name} ({acc.currency})
@@ -1105,6 +1627,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                   className={inputClass}
                   required
                 >
+                  <option value="">{isBn ? '— ক্যাটাগরি নির্বাচন করুন —' : '— Select Category —'}</option>
                   {matchingCategories.map((cat) => (
                     <option key={cat.id} value={cat.id}>
                       {cat.name}
@@ -1132,8 +1655,16 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                       {isBn ? '+ নতুন ব্যক্তি যোগ করুন' : '+ Add New Person / Loan'}
                     </option>
                   )}
-                  {mode === 'loan_repay' && matchingLoans.length === 0 && (
-                    <option value="">{isBn ? 'কোনো চালু লোন নেই' : 'No active loans in ' + currency}</option>
+                  {mode === 'loan_repay' && (
+                    <option value="">
+                      {matchingLoans.length === 0
+                        ? isBn
+                          ? 'কোনো চালু লোন নেই'
+                          : 'No active loans in ' + currency
+                        : isBn
+                          ? '— ব্যক্তি নির্বাচন করুন —'
+                          : '— Select Person —'}
+                    </option>
                   )}
                   {matchingLoans.map((l) => {
                     const m = computeLoanMetrics(l);
@@ -1166,8 +1697,16 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                       {isBn ? '+ নতুন বিনিয়োগ যোগ করুন' : '+ Add New Investment'}
                     </option>
                   )}
-                  {mode !== 'inv_principal' && matchingInvestments.length === 0 && (
-                    <option value="">{isBn ? 'কোনো বিনিয়োগ নেই' : 'No investments in ' + currency}</option>
+                  {mode !== 'inv_principal' && (
+                    <option value="">
+                      {matchingInvestments.length === 0
+                        ? isBn
+                          ? 'কোনো বিনিয়োগ নেই'
+                          : 'No investments in ' + currency
+                        : isBn
+                          ? '— বিনিয়োগ নির্বাচন করুন —'
+                          : '— Select Investment —'}
+                    </option>
                   )}
                   {matchingInvestments.map((i) => (
                     <option key={i.id} value={i.id}>
@@ -1328,8 +1867,8 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           />
         </div>
 
-        {/* Optional Transfer Fee / VAT-Tax (auto-tracked with no category picker needed) */}
-        {!editingTransaction && mode === 'transfer' && (
+        {/* Optional Transfer Fee / VAT-Tax (shown for both new and edit Transfer!) */}
+        {mode === 'transfer' && (
           <div className="space-y-2.5 rounded-2xl border border-amber-200/80 bg-amber-50/50 p-4 dark:border-amber-900/60 dark:bg-amber-950/25">
             <label
               htmlFor="tx-transfer-fee"
@@ -1361,21 +1900,23 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
         {/* Optional Cross-Currency Remittance Bridge (works for ANY foreign currency -> BDT or other currency) */}
         {showRemittanceBridge && (
           <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 dark:border-emerald-900/70 dark:bg-emerald-950/30">
-            <label className="flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
-              <input
-                type="checkbox"
-                checked={creditBdt}
-                onChange={(e) => setCreditBdt(e.target.checked)}
-                className="h-4 w-4 rounded accent-emerald-700"
-              />
-              <span>
-                {isBn
-                  ? `অন্য কারেন্সির (${targetCurrency}) ব্যাংকে অটো আয় হিসেবে যোগ করুন (রেটসহ)`
-                  : `Also credit a ${targetCurrency} destination account (auto exchange rate)`}
-              </span>
-            </label>
+            {!editingRemitPair && (
+              <label className="flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                <input
+                  type="checkbox"
+                  checked={creditBdt}
+                  onChange={(e) => setCreditBdt(e.target.checked)}
+                  className="h-4 w-4 rounded accent-emerald-700"
+                />
+                <span>
+                  {isBn
+                    ? `অন্য কারেন্সির (${targetCurrency}) ব্যাংকে অটো আয় হিসেবে যোগ করুন (রেটসহ)`
+                    : `Also credit a ${targetCurrency} destination account (auto exchange rate)`}
+                </span>
+              </label>
+            )}
 
-            {creditBdt && (
+            {(creditBdt || editingRemitPair) && (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label htmlFor="remit-bdt-account" className={labelClass}>
@@ -1387,6 +1928,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                     onChange={(e) => setBdtAccountId(e.target.value)}
                     className={inputClass}
                   >
+                    <option value="">{isBn ? '— গন্তব্য নির্বাচন করুন —' : '— Select Destination —'}</option>
                     {targetAccounts.map((acc) => (
                       <option key={acc.id} value={acc.id}>
                         {acc.name} ({acc.currency})
@@ -1492,6 +2034,71 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
           )}
         </div>
       </form>
+
+      {/* Pre-save compact confirmation modal (portaled to body so it always centers in viewport without scrolling) */}
+      {pendingConfirm &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label={pendingConfirm.title}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setPendingConfirm(null);
+            }}
+          >
+            <div className="max-h-[85dvh] w-full max-w-sm overflow-y-auto rounded-2xl border border-neutral-200 bg-white p-5 shadow-2xl dark:border-neutral-700 dark:bg-[#121D18]">
+              <div className="mb-3 flex items-center gap-2">
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                <h2 className="text-base font-bold text-neutral-900 dark:text-neutral-50">
+                  {pendingConfirm.title}
+                </h2>
+              </div>
+
+              <div className="divide-y divide-neutral-100 rounded-xl border border-neutral-200/80 bg-neutral-50/70 px-3.5 py-1 dark:divide-neutral-800 dark:border-neutral-800 dark:bg-[#0D1612]">
+                {pendingConfirm.rows.map((row, idx) => (
+                  <div
+                    key={`${row.label}-${idx}`}
+                    className="flex items-start justify-between gap-3 py-2 text-xs"
+                  >
+                    <span className="shrink-0 text-neutral-500 dark:text-neutral-400">
+                      {row.label}
+                    </span>
+                    <span
+                      className={`break-words text-right ${
+                        row.accent
+                          ? 'font-mono text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-400'
+                          : 'font-medium text-neutral-900 dark:text-neutral-100'
+                      }`}
+                    >
+                      {row.value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-4 flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setPendingConfirm(null)}
+                  className="min-h-[44px] flex-1 rounded-xl border border-neutral-200 bg-white px-4 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                >
+                  {isBn ? 'ফিরে যান' : 'Back'}
+                </button>
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={pendingConfirm.execute}
+                  className="min-h-[44px] flex-1 rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 active:scale-[0.99] dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                >
+                  {pendingConfirm.confirmLabel}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

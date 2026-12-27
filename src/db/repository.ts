@@ -63,6 +63,64 @@ export function setHomeRemittanceCurrency(currency: string): void {
   }
 }
 
+const HIDDEN_CATEGORY_IDS_KEY = 'ruhul_finance_hidden_category_ids_v1';
+
+export function getHiddenCategoryIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(HIDDEN_CATEGORY_IDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setHiddenCategoryIds(ids: string[]): void {
+  try {
+    window.localStorage.setItem(HIDDEN_CATEGORY_IDS_KEY, JSON.stringify(ids));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export interface SettingsHiddenSections {
+  bankList: boolean;
+  expenseCategories: boolean;
+  incomeCategories: boolean;
+}
+
+const SETTINGS_HIDDEN_SECTIONS_KEY = 'ruhul_finance_settings_hidden_sections_v1';
+
+const DEFAULT_HIDDEN_SECTIONS: SettingsHiddenSections = {
+  bankList: false,
+  expenseCategories: false,
+  incomeCategories: false,
+};
+
+export function getSettingsHiddenSections(): SettingsHiddenSections {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_HIDDEN_SECTIONS_KEY);
+    if (!raw) return { ...DEFAULT_HIDDEN_SECTIONS };
+    const parsed = JSON.parse(raw) as Partial<SettingsHiddenSections>;
+    return {
+      bankList: Boolean(parsed.bankList),
+      expenseCategories: Boolean(parsed.expenseCategories),
+      incomeCategories: Boolean(parsed.incomeCategories),
+    };
+  } catch {
+    return { ...DEFAULT_HIDDEN_SECTIONS };
+  }
+}
+
+export function setSettingsHiddenSections(sections: SettingsHiddenSections): void {
+  try {
+    window.localStorage.setItem(SETTINGS_HIDDEN_SECTIONS_KEY, JSON.stringify(sections));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function getAutoBackupInterval(): AutoBackupInterval {
   try {
     const val = window.localStorage.getItem(AUTO_BACKUP_INTERVAL_KEY);
