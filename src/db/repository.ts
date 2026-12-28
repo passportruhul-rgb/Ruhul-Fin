@@ -121,6 +121,113 @@ export function setSettingsHiddenSections(sections: SettingsHiddenSections): voi
   }
 }
 
+const ACCOUNT_ORDER_IDS_KEY = 'ruhul_finance_account_order_ids_v1';
+const CATEGORY_ORDER_IDS_KEY = 'ruhul_finance_category_order_ids_v1';
+
+function readStringArray(key: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStringArray(key: string, ids: string[]): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(ids));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getAccountOrderIds(): string[] {
+  return readStringArray(ACCOUNT_ORDER_IDS_KEY);
+}
+
+export function setAccountOrderIds(ids: string[]): void {
+  writeStringArray(ACCOUNT_ORDER_IDS_KEY, ids);
+}
+
+export function getCategoryOrderIds(): string[] {
+  return readStringArray(CATEGORY_ORDER_IDS_KEY);
+}
+
+export function setCategoryOrderIds(ids: string[]): void {
+  writeStringArray(CATEGORY_ORDER_IDS_KEY, ids);
+}
+
+export function applyOrderByIds<T extends { id: string }>(items: T[], orderIds: string[]): T[] {
+  if (!orderIds || orderIds.length === 0) return items;
+  const indexMap = new Map<string, number>();
+  orderIds.forEach((id, idx) => indexMap.set(id, idx));
+  return [...items].sort((a, b) => {
+    const idxA = indexMap.get(a.id);
+    const idxB = indexMap.get(b.id);
+    if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+    if (idxA !== undefined) return -1;
+    if (idxB !== undefined) return 1;
+    return 0;
+  });
+}
+
+export interface TransactionsListFilterState {
+  search: string;
+  typeFilter: 'all' | 'income' | 'expense' | 'transfer';
+  currencyFilter: string;
+  accountFilter: string;
+  dateMode: 'all' | 'month' | 'year';
+  selectedMonth: string;
+  selectedYear: string;
+}
+
+const TX_LIST_FILTERS_KEY = 'ruhul_finance_tx_list_filters_v1';
+
+export function getTransactionsListFilters(): Partial<TransactionsListFilterState> | null {
+  try {
+    const raw = window.localStorage.getItem(TX_LIST_FILTERS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<TransactionsListFilterState>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      search: typeof parsed.search === 'string' ? parsed.search : '',
+      typeFilter:
+        parsed.typeFilter === 'income' ||
+        parsed.typeFilter === 'expense' ||
+        parsed.typeFilter === 'transfer'
+          ? parsed.typeFilter
+          : 'all',
+      currencyFilter: typeof parsed.currencyFilter === 'string' ? parsed.currencyFilter : 'all',
+      accountFilter: typeof parsed.accountFilter === 'string' ? parsed.accountFilter : 'all',
+      dateMode:
+        parsed.dateMode === 'month' || parsed.dateMode === 'year' ? parsed.dateMode : 'all',
+      selectedMonth:
+        typeof parsed.selectedMonth === 'string' ? parsed.selectedMonth : undefined,
+      selectedYear: typeof parsed.selectedYear === 'string' ? parsed.selectedYear : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setTransactionsListFilters(filters: TransactionsListFilterState): void {
+  try {
+    window.localStorage.setItem(TX_LIST_FILTERS_KEY, JSON.stringify(filters));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearTransactionsListFilters(): void {
+  try {
+    window.localStorage.removeItem(TX_LIST_FILTERS_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function getAutoBackupInterval(): AutoBackupInterval {
   try {
     const val = window.localStorage.getItem(AUTO_BACKUP_INTERVAL_KEY);

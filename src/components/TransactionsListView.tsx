@@ -1,5 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Download, Search } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Download, RotateCcw, Search } from 'lucide-react';
 import {
   Account,
   Category,
@@ -10,6 +10,11 @@ import {
   TransactionType,
 } from '../types/finance';
 import { Translations } from '../i18n/translations';
+import {
+  clearTransactionsListFilters,
+  getTransactionsListFilters,
+  setTransactionsListFilters,
+} from '../db/repository';
 import {
   downloadTextFile,
   exportTransactionsCsv,
@@ -50,14 +55,70 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
 }) => {
   const pageRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const [search, setSearch] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'all' | TransactionType>('all');
-  const [currencyFilter, setCurrencyFilter] = useState<'all' | Currency>('all');
-  const [accountFilter, setAccountFilter] = useState<string>('all');
-  const [dateMode, setDateMode] = useState<'all' | 'month' | 'year'>('all');
-  const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentMonthKey());
-  const [selectedYear, setSelectedYear] = useState<string>(String(new Date().getFullYear()));
+  const initialFilters = useMemo(() => getTransactionsListFilters(), []);
+  const [search, setSearch] = useState(() => initialFilters?.search ?? '');
+  const [typeFilter, setTypeFilter] = useState<'all' | TransactionType>(
+    () => initialFilters?.typeFilter ?? 'all'
+  );
+  const [currencyFilter, setCurrencyFilter] = useState<'all' | Currency>(
+    () => (initialFilters?.currencyFilter as 'all' | Currency) || 'all'
+  );
+  const [accountFilter, setAccountFilter] = useState<string>(
+    () => initialFilters?.accountFilter ?? 'all'
+  );
+  const [dateMode, setDateMode] = useState<'all' | 'month' | 'year'>(
+    () => initialFilters?.dateMode ?? 'all'
+  );
+  const [selectedMonth, setSelectedMonth] = useState<string>(
+    () => initialFilters?.selectedMonth || getCurrentMonthKey()
+  );
+  const [selectedYear, setSelectedYear] = useState<string>(
+    () => initialFilters?.selectedYear || String(new Date().getFullYear())
+  );
   const [visibleCount, setVisibleCount] = useState(60);
+
+  // Persist filters across navigation and app restarts
+  useEffect(() => {
+    setTransactionsListFilters({
+      search,
+      typeFilter,
+      currencyFilter,
+      accountFilter,
+      dateMode,
+      selectedMonth,
+      selectedYear,
+    });
+  }, [search, typeFilter, currencyFilter, accountFilter, dateMode, selectedMonth, selectedYear]);
+
+  // Safely fall back only if accounts are loaded and the saved account no longer exists
+  useEffect(() => {
+    if (
+      accounts.length > 0 &&
+      accountFilter !== 'all' &&
+      !accounts.some((a) => a.id === accountFilter)
+    ) {
+      setAccountFilter('all');
+    }
+  }, [accounts, accountFilter]);
+
+  const hasActiveFilters =
+    search.trim() !== '' ||
+    typeFilter !== 'all' ||
+    currencyFilter !== 'all' ||
+    accountFilter !== 'all' ||
+    dateMode !== 'all';
+
+  const handleResetFilters = () => {
+    setSearch('');
+    setTypeFilter('all');
+    setCurrencyFilter('all');
+    setAccountFilter('all');
+    setDateMode('all');
+    setSelectedMonth(getCurrentMonthKey());
+    setSelectedYear(String(new Date().getFullYear()));
+    setVisibleCount(60);
+    clearTransactionsListFilters();
+  };
 
   const availableYears = useMemo(() => {
     const current = new Date().getFullYear();
@@ -362,6 +423,17 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
               ))}
             </select>
           )}
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-200 bg-neutral-50 px-3 text-xs font-semibold text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>{language === 'bn' ? 'ফিল্টার রিসেট' : 'Reset'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -396,10 +468,14 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
           };
 
           const isBn = language === 'bn';
-          const selectedAccName =
-            accountFilter !== 'all'
-              ? accounts.find((a) => a.id === accountFilter)?.name
-              : undefined;
+          const isSpecificAccount = accountFilter !== 'all';
+          const selectedAccName = isSpecificAccount
+            ? accounts.find((a) => a.id === accountFilter)?.name
+            : undefined;
+
+          const netReal = item.totalIn - item.totalOut;
+          const netTransfer = item.transferIn - item.transferOut;
+          const netWithTransfer = item.totalIn + item.transferIn - (item.totalOut + item.transferOut);
 
           const incomeRows = [
             { label: isBn ? 'প্রকৃত আয়' : 'Actual Income', value: item.actualIncome },
@@ -420,15 +496,6 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
             { label: isBn ? 'বিনিয়োগ লস' : 'Invest Loss', value: item.invLoss },
           ].filter((r) => r.value > 0);
 
-          const transferRows = [
-            ...(accountFilter !== 'all'
-              ? [
-                  { label: isBn ? 'পাঠানো' : 'Out', value: item.transferOut },
-                  { label: isBn ? 'প্রাপ্ত' : 'In', value: item.transferIn },
-                ]
-              : []),
-          ].filter((r) => r.value > 0);
-
           const showIncome = typeFilter === 'all' || typeFilter === 'income';
           const showExpense = typeFilter === 'all' || typeFilter === 'expense';
           const showTransfer =
@@ -436,6 +503,28 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
 
           const activeSectionCount =
             (showIncome ? 1 : 0) + (showExpense ? 1 : 0) + (showTransfer ? 1 : 0);
+
+          const transferHeadline = isSpecificAccount
+            ? item.transferIn > 0 && item.transferOut > 0
+              ? `${netTransfer >= 0 ? '+' : '-'}${formatMoney(Math.abs(netTransfer), curr, currencyDisplay)}`
+              : item.transferOut > 0
+                ? `-${formatMoney(item.transferOut, curr, currencyDisplay)}`
+                : item.transferIn > 0
+                  ? `+${formatMoney(item.transferIn, curr, currencyDisplay)}`
+                  : formatMoney(0, curr, currencyDisplay)
+            : formatMoney(item.transfer, curr, currencyDisplay);
+
+          const transferHeadlineColor = isSpecificAccount
+            ? item.transferIn > 0 && item.transferOut > 0
+              ? netTransfer >= 0
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : 'text-rose-700 dark:text-rose-400'
+              : item.transferOut > 0
+                ? 'text-rose-700 dark:text-rose-400'
+                : item.transferIn > 0
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-sky-700 dark:text-sky-400'
+            : 'text-sky-700 dark:text-sky-400';
 
           return (
             <div
@@ -447,26 +536,53 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
                   <span className="text-sm font-bold text-neutral-900 dark:text-neutral-50">
                     {curr}
                   </span>
-                  {selectedAccName && (
+                  {selectedAccName ? (
                     <span className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
                       · {selectedAccName}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                      · {isBn ? 'সব একাউন্ট' : 'All accounts'}
                     </span>
                   )}
                 </div>
                 {typeFilter === 'all' && (
-                  <span className="font-mono text-[11px] font-medium tabular-nums text-neutral-500 dark:text-neutral-400">
-                    {isBn ? 'নিট: ' : 'Net: '}
-                    <span
-                      className={
-                        item.totalIn - item.totalOut >= 0
-                          ? 'font-semibold text-emerald-700 dark:text-emerald-400'
-                          : 'font-semibold text-rose-600 dark:text-rose-400'
-                      }
-                    >
-                      {item.totalIn - item.totalOut >= 0 ? '+' : ''}
-                      {formatMoney(item.totalIn - item.totalOut, curr, currencyDisplay)}
+                  <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 font-mono text-[11px] font-medium tabular-nums text-neutral-500 dark:text-neutral-400">
+                    <span>
+                      {isBn
+                        ? isSpecificAccount
+                          ? 'প্রকৃত নিট: '
+                          : 'নিট: '
+                        : isSpecificAccount
+                          ? 'Real Net: '
+                          : 'Net: '}
+                      <span
+                        className={
+                          netReal >= 0
+                            ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                            : 'font-semibold text-rose-600 dark:text-rose-400'
+                        }
+                      >
+                        {netReal >= 0 ? '+' : ''}
+                        {formatMoney(netReal, curr, currencyDisplay)}
+                      </span>
                     </span>
-                  </span>
+                    {isSpecificAccount && (item.transferIn > 0 || item.transferOut > 0) && (
+                      <span>
+                        {isBn ? 'ট্রান্সফারসহ: ' : 'Incl. Transfer: '}
+                        <span
+                          className={
+                            netWithTransfer >= 0
+                              ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                              : 'font-semibold text-rose-600 dark:text-rose-400'
+                          }
+                        >
+                          {netWithTransfer >= 0 ? '+' : ''}
+                          {formatMoney(netWithTransfer, curr, currencyDisplay)}
+                        </span>
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -489,7 +605,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
                         +{formatMoney(item.totalIn, curr, currencyDisplay)}
                       </span>
                     </div>
-                    {incomeRows.length > 0 && (
+                    {(incomeRows.length > 0 || (isSpecificAccount && item.transferIn > 0)) && (
                       <div className="mt-2 space-y-1 border-t border-emerald-200/60 pt-2 dark:border-emerald-900/50">
                         {incomeRows.map((row) => (
                           <div
@@ -504,6 +620,22 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
                             </span>
                           </div>
                         ))}
+                        {isSpecificAccount && item.transferIn > 0 && (
+                          <div className="mt-1 space-y-1 border-t border-dashed border-emerald-200/80 pt-1.5 dark:border-emerald-900/70">
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-sky-700 dark:text-sky-400">
+                              <span>{isBn ? 'ট্রান্সফার আয় (আগত)' : 'Transfer In'}</span>
+                              <span className="font-mono font-semibold tabular-nums">
+                                +{formatMoney(item.transferIn, curr, currencyDisplay)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-emerald-900 dark:text-emerald-200">
+                              <span>{isBn ? 'সর্বমোট জমা' : 'Total Received'}</span>
+                              <span className="font-mono tabular-nums">
+                                +{formatMoney(item.totalIn + item.transferIn, curr, currencyDisplay)}
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -519,7 +651,9 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
                         -{formatMoney(item.totalOut, curr, currencyDisplay)}
                       </span>
                     </div>
-                    {(expenseRows.length > 0 || item.paperLoss > 0) && (
+                    {(expenseRows.length > 0 ||
+                      item.paperLoss > 0 ||
+                      (isSpecificAccount && item.transferOut > 0)) && (
                       <div className="mt-2 space-y-1 border-t border-rose-200/60 pt-2 dark:border-rose-900/50">
                         {expenseRows.map((row) => (
                           <div
@@ -542,6 +676,22 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
                             </span>
                           </div>
                         )}
+                        {isSpecificAccount && item.transferOut > 0 && (
+                          <div className="mt-1 space-y-1 border-t border-dashed border-rose-200/80 pt-1.5 dark:border-rose-900/70">
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-sky-700 dark:text-sky-400">
+                              <span>{isBn ? 'ট্রান্সফার ব্যয় (প্রদত্ত)' : 'Transfer Out'}</span>
+                              <span className="font-mono font-semibold tabular-nums">
+                                -{formatMoney(item.transferOut, curr, currencyDisplay)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-rose-900 dark:text-rose-200">
+                              <span>{isBn ? 'সর্বমোট খরচ' : 'Total Paid Out'}</span>
+                              <span className="font-mono tabular-nums">
+                                -{formatMoney(item.totalOut + item.transferOut, curr, currencyDisplay)}
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -551,37 +701,67 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
                   <div className="rounded-xl bg-sky-50/60 p-3 dark:bg-sky-950/25">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-sky-900 dark:text-sky-200">
-                        {isBn ? 'মোট ট্রান্সফার' : 'Total Transfer'}
+                        {isSpecificAccount
+                          ? item.transferIn > 0 && item.transferOut > 0
+                            ? isBn
+                              ? 'ট্রান্সফার নিট'
+                              : 'Transfer Net'
+                            : item.transferOut > 0
+                              ? isBn
+                                ? 'ট্রান্সফার ব্যয়'
+                                : 'Transfer Out'
+                              : item.transferIn > 0
+                                ? isBn
+                                  ? 'ট্রান্সফার আয়'
+                                  : 'Transfer In'
+                                : isBn
+                                  ? 'ট্রান্সফার'
+                                  : 'Transfer'
+                          : isBn
+                            ? 'অভ্যন্তরীণ ট্রান্সফার'
+                            : 'Internal Transfer'}
                       </span>
-                      <span className="font-mono text-sm font-bold tabular-nums text-sky-700 dark:text-sky-400">
-                        {formatMoney(item.transfer, curr, currencyDisplay)}
+                      <span className={`font-mono text-sm font-bold tabular-nums ${transferHeadlineColor}`}>
+                        {transferHeadline}
                       </span>
                     </div>
-                    {(transferRows.length > 0 || item.transferFee > 0) && (
-                      <div className="mt-2 space-y-1 border-t border-sky-200/60 pt-2 dark:border-sky-900/50">
-                        {transferRows.map((row) => (
-                          <div
-                            key={row.label}
-                            className="flex items-center justify-between gap-2 text-[11px]"
-                          >
-                            <span className="text-neutral-600 dark:text-neutral-300">
-                              {row.label}
-                            </span>
-                            <span className="font-mono font-medium tabular-nums text-neutral-800 dark:text-neutral-100">
-                              {formatMoney(row.value, curr, currencyDisplay)}
-                            </span>
-                          </div>
-                        ))}
-                        {item.transferFee > 0 && (
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-amber-700 dark:text-amber-400">
-                            <span>{isBn ? 'মোট ভ্যাট/ফি' : 'Total VAT/Fee'}</span>
-                            <span className="font-mono font-medium tabular-nums">
-                              {formatMoney(item.transferFee, curr, currencyDisplay)}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    )}
+                    <div className="mt-2 space-y-1 border-t border-sky-200/60 pt-2 dark:border-sky-900/50">
+                      {!isSpecificAccount && (
+                        <p className="text-[10.5px] leading-snug text-neutral-500 dark:text-neutral-400">
+                          {isBn
+                            ? 'একই মুদ্রায় এক ব্যাংক থেকে অন্য ব্যাংকে যাওয়া (মোট আয়/ব্যয়ে যুক্ত হয়নি)'
+                            : 'Moved between accounts of this currency (excluded from total income/expense)'}
+                        </p>
+                      )}
+                      {isSpecificAccount && item.transferIn > 0 && (
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-neutral-600 dark:text-neutral-300">
+                            {isBn ? 'ট্রান্সফার আয় (আগত)' : 'Transfer In'}
+                          </span>
+                          <span className="font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                            +{formatMoney(item.transferIn, curr, currencyDisplay)}
+                          </span>
+                        </div>
+                      )}
+                      {isSpecificAccount && item.transferOut > 0 && (
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-neutral-600 dark:text-neutral-300">
+                            {isBn ? 'ট্রান্সফার ব্যয় (প্রদত্ত)' : 'Transfer Out'}
+                          </span>
+                          <span className="font-mono font-semibold tabular-nums text-rose-700 dark:text-rose-400">
+                            -{formatMoney(item.transferOut, curr, currencyDisplay)}
+                          </span>
+                        </div>
+                      )}
+                      {item.transferFee > 0 && (
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-amber-700 dark:text-amber-400">
+                          <span>{isBn ? 'মোট ভ্যাট/ফি' : 'Total VAT/Fee'}</span>
+                          <span className="font-mono font-medium tabular-nums">
+                            {formatMoney(item.transferFee, curr, currencyDisplay)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>

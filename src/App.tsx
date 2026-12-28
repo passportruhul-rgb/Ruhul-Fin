@@ -30,6 +30,7 @@ import {
   UnifiedEntryMode,
 } from './types/finance';
 import {
+  applyOrderByIds,
   AutoBackupInterval,
   BackupExportResult,
   BackupMeta,
@@ -37,7 +38,9 @@ import {
   exportBackupFile,
   exportDatabaseToJson,
   generateId,
+  getAccountOrderIds,
   getAutoBackupInterval,
+  getCategoryOrderIds,
   getHiddenCategoryIds,
   getHomeRemittanceCurrency,
   getLastBackupAt,
@@ -51,7 +54,9 @@ import {
   saveDatabase,
   saveLastBackupMeta,
   saveOfflineDatabase,
+  setAccountOrderIds,
   setAutoBackupInterval,
+  setCategoryOrderIds,
   setHiddenCategoryIds,
   setHomeRemittanceCurrency,
   setLastBackupAt,
@@ -82,6 +87,7 @@ import {
   computeCurrencySummary,
   formatMoney,
   getTodayIso,
+  isRemittanceCategoryName,
   isVatFeeTx,
 } from './utils/finance';
 import { getActiveCurrencies, resolveVisibleOverviewCurrencies } from './utils/currencies';
@@ -95,26 +101,69 @@ import type {
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ToastStack } from './components/ToastStack';
 
-const AuthScreen = lazy(() =>
-  import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }))
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  loader: () => Promise<{ default: T }>,
+  key: string
+) {
+  return lazy(async () => {
+    try {
+      const mod = await loader();
+      try {
+        window.sessionStorage.removeItem(`rf_chunk_retry_${key}`);
+      } catch {
+        // Ignore storage errors
+      }
+      return mod;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isChunkError =
+        msg.includes('Failed to fetch dynamically imported module') ||
+        msg.includes('Importing a module script failed') ||
+        msg.includes('Loading chunk');
+      if (isChunkError) {
+        try {
+          const retried = window.sessionStorage.getItem(`rf_chunk_retry_${key}`);
+          if (!retried) {
+            window.sessionStorage.setItem(`rf_chunk_retry_${key}`, '1');
+            window.location.reload();
+            return new Promise<{ default: T }>(() => {});
+          }
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      throw err;
+    }
+  });
+}
+
+const AuthScreen = lazyWithRetry(
+  () => import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen })),
+  'auth'
 );
-const TransactionFormView = lazy(() =>
-  import('./components/TransactionFormView').then((m) => ({ default: m.TransactionFormView }))
+const TransactionFormView = lazyWithRetry(
+  () => import('./components/TransactionFormView').then((m) => ({ default: m.TransactionFormView })),
+  'add'
 );
-const TransactionsListView = lazy(() =>
-  import('./components/TransactionsListView').then((m) => ({ default: m.TransactionsListView }))
+const TransactionsListView = lazyWithRetry(
+  () => import('./components/TransactionsListView').then((m) => ({ default: m.TransactionsListView })),
+  'transactions'
 );
-const LoansView = lazy(() =>
-  import('./components/LoansView').then((m) => ({ default: m.LoansView }))
+const LoansView = lazyWithRetry(
+  () => import('./components/LoansView').then((m) => ({ default: m.LoansView })),
+  'loans'
 );
-const InvestmentsView = lazy(() =>
-  import('./components/InvestmentsView').then((m) => ({ default: m.InvestmentsView }))
+const InvestmentsView = lazyWithRetry(
+  () => import('./components/InvestmentsView').then((m) => ({ default: m.InvestmentsView })),
+  'investments'
 );
-const ReportsView = lazy(() =>
-  import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
+const ReportsView = lazyWithRetry(
+  () => import('./components/ReportsView').then((m) => ({ default: m.ReportsView })),
+  'reports'
 );
-const SettingsView = lazy(() =>
-  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+const SettingsView = lazyWithRetry(
+  () => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })),
+  'settings'
 );
 
 function ViewFallback({ label }: { label: string }) {
@@ -157,6 +206,12 @@ export default function App() {
   const [hiddenCategoryIds, setHiddenCategoryIdsState] = useState<string[]>(() =>
     getHiddenCategoryIds()
   );
+  const [accountOrderIds, setAccountOrderIdsState] = useState<string[]>(() =>
+    getAccountOrderIds()
+  );
+  const [categoryOrderIds, setCategoryOrderIdsState] = useState<string[]>(() =>
+    getCategoryOrderIds()
+  );
   const autoBackupCheckedRef = useRef(false);
 
   const handleToggleHideCategory = (categoryId: string) => {
@@ -191,6 +246,53 @@ export default function App() {
   const syncUser = storageMode === 'cloud' ? user : null;
   const canOperate = storageMode === 'offline' || Boolean(user);
   const t = translations[db.settings.language];
+
+  const orderedAccounts = useMemo(
+    () => applyOrderByIds(db.accounts, accountOrderIds),
+    [db.accounts, accountOrderIds]
+  );
+
+  const orderedCategories = useMemo(
+    () => applyOrderByIds(db.categories, categoryOrderIds),
+    [db.categories, categoryOrderIds]
+  );
+
+  const handleMoveAccount = (accountId: string, direction: 'up' | 'down') => {
+    const ids = orderedAccounts.map((a) => a.id);
+    const idx = ids.indexOf(accountId);
+    if (idx === -1) return;
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= ids.length) return;
+    const next = [...ids];
+    [next[idx], next[swapIdx]] = [next[swapIdx], next[idx]];
+    setAccountOrderIdsState(next);
+    setAccountOrderIds(next);
+  };
+
+  const handleMoveCategory = (
+    categoryId: string,
+    type: 'income' | 'expense',
+    direction: 'up' | 'down'
+  ) => {
+    const visibleTypeIds = orderedCategories
+      .filter((c) => c.type === type && !isRemittanceCategoryName(c.name))
+      .map((c) => c.id);
+    const idx = visibleTypeIds.indexOf(categoryId);
+    if (idx === -1) return;
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= visibleTypeIds.length) return;
+    const nextVisibleIds = [...visibleTypeIds];
+    [nextVisibleIds[idx], nextVisibleIds[swapIdx]] = [nextVisibleIds[swapIdx], nextVisibleIds[idx]];
+    const otherIds = orderedCategories
+      .filter((c) => !(c.type === type && !isRemittanceCategoryName(c.name)))
+      .map((c) => c.id);
+    const nextAllIds =
+      type === 'expense'
+        ? [...nextVisibleIds, ...otherIds]
+        : [...otherIds, ...nextVisibleIds];
+    setCategoryOrderIdsState(nextAllIds);
+    setCategoryOrderIds(nextAllIds);
+  };
 
   useEffect(() => {
     storageModeRef.current = storageMode;
@@ -1990,8 +2092,8 @@ export default function App() {
           <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 pt-5 sm:px-6 lg:px-8 lg:pb-10 lg:pt-8">
             {activeTab === 'home' && (
               <DashboardView
-                accounts={db.accounts}
-                categories={db.categories}
+                accounts={orderedAccounts}
+                categories={orderedCategories}
                 transactions={db.transactions}
                 loans={db.loans}
                 investments={db.investments}
@@ -2046,8 +2148,8 @@ export default function App() {
                 }
                 return (
                   <TransactionFormView
-                    accounts={db.accounts}
-                    categories={db.categories}
+                    accounts={orderedAccounts}
+                    categories={orderedCategories}
                     hiddenCategoryIds={hiddenCategoryIds}
                     loans={db.loans}
                     investments={db.investments}
@@ -2076,8 +2178,8 @@ export default function App() {
 
               {activeTab === 'transactions' && (
                 <TransactionsListView
-                  accounts={db.accounts}
-                  categories={db.categories}
+                  accounts={orderedAccounts}
+                  categories={orderedCategories}
                   transactions={db.transactions}
                   currencyDisplay={db.settings.currencyDisplay}
                   language={db.settings.language}
@@ -2092,7 +2194,7 @@ export default function App() {
               {activeTab === 'loans' && (
                 <LoansView
                   loans={db.loans}
-                  accounts={db.accounts}
+                  accounts={orderedAccounts}
                   transactions={db.transactions}
                   language={db.settings.language}
                   isDark={db.settings.theme === 'dark'}
@@ -2109,7 +2211,7 @@ export default function App() {
               {activeTab === 'investments' && (
                 <InvestmentsView
                   investments={db.investments}
-                  accounts={db.accounts}
+                  accounts={orderedAccounts}
                   transactions={db.transactions}
                   language={db.settings.language}
                   isDark={db.settings.theme === 'dark'}
@@ -2124,8 +2226,8 @@ export default function App() {
 
               {activeTab === 'reports' && (
                 <ReportsView
-                  accounts={db.accounts}
-                  categories={db.categories}
+                  accounts={orderedAccounts}
+                  categories={orderedCategories}
                   transactions={db.transactions}
                   currencyDisplay={db.settings.currencyDisplay}
                   defaultCurrency={db.settings.defaultCurrency}
@@ -2138,8 +2240,8 @@ export default function App() {
 
               {activeTab === 'settings' && (
                 <SettingsView
-                  accounts={db.accounts}
-                  categories={db.categories}
+                  accounts={orderedAccounts}
+                  categories={orderedCategories}
                   settings={db.settings}
                   accountBalances={accountBalances}
                   transactionCountByAccount={transactionCountByAccount}
@@ -2151,6 +2253,8 @@ export default function App() {
                   onDeleteCategory={handleDeleteCategory}
                   hiddenCategoryIds={hiddenCategoryIds}
                   onToggleHideCategory={handleToggleHideCategory}
+                  onMoveAccount={handleMoveAccount}
+                  onMoveCategory={handleMoveCategory}
                   onExportJson={handleExportJson}
                   onShareLastBackup={handleShareLastBackup}
                   canShareLastBackup={Boolean(lastBackupExport)}

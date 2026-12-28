@@ -1,5 +1,8 @@
 import React, { useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Check,
   Cloud,
   Download,
@@ -71,6 +74,12 @@ interface SettingsViewProps {
   onDeleteCategory: (cat: Category) => void;
   hiddenCategoryIds?: string[];
   onToggleHideCategory?: (categoryId: string) => void;
+  onMoveAccount?: (accountId: string, direction: 'up' | 'down') => void;
+  onMoveCategory?: (
+    categoryId: string,
+    type: 'income' | 'expense',
+    direction: 'up' | 'down'
+  ) => void;
   onExportJson: () => void | Promise<void>;
   onShareLastBackup?: () => void | Promise<void>;
   canShareLastBackup?: boolean;
@@ -111,6 +120,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDeleteCategory,
   hiddenCategoryIds = [],
   onToggleHideCategory,
+  onMoveAccount,
+  onMoveCategory,
   onExportJson,
   onShareLastBackup,
   canShareLastBackup = false,
@@ -157,23 +168,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [hiddenSections, setHiddenSections] = useState<SettingsHiddenSections>(() =>
     getSettingsHiddenSections()
   );
+  const [reorderAccounts, setReorderAccounts] = useState(false);
+  const [reorderCategories, setReorderCategories] = useState(false);
 
   const toggleHiddenSection = (key: keyof SettingsHiddenSections) => {
     setHiddenSections((prev) => {
       const next: SettingsHiddenSections = { ...prev, [key]: !prev[key] };
       setSettingsHiddenSections(next);
-      // Close open editors when hiding a section to avoid accidental edits
+      // Close open editors/reorder modes when hiding a section to avoid accidental edits
       if (key === 'bankList' && next.bankList) {
         setShowAccForm(false);
         setEditingAccId(null);
+        setReorderAccounts(false);
       }
       if (key === 'expenseCategories' && next.expenseCategories && catTab === 'expense') {
         setEditingCatId(null);
         setCatName('');
+        setReorderCategories(false);
       }
       if (key === 'incomeCategories' && next.incomeCategories && catTab === 'income') {
         setEditingCatId(null);
         setCatName('');
+        setReorderCategories(false);
       }
       return next;
     });
@@ -767,7 +783,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </>
               )}
             </button>
-            {!hiddenSections.bankList && (
+            {!hiddenSections.bankList && onMoveAccount && accounts.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setReorderAccounts((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setShowAccForm(false);
+                      setEditingAccId(null);
+                    }
+                    return next;
+                  });
+                }}
+                className={`flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                  reorderAccounts
+                    ? 'border-emerald-700 bg-emerald-700 text-white dark:border-emerald-600 dark:bg-emerald-600'
+                    : 'border-neutral-200 bg-neutral-50 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-300 dark:hover:bg-neutral-800'
+                }`}
+              >
+                <ArrowUpDown className="h-3.5 w-3.5" />
+                <span>
+                  {reorderAccounts
+                    ? isBn
+                      ? 'শেষ'
+                      : 'Done'
+                    : isBn
+                      ? 'সাজান'
+                      : 'Reorder'}
+                </span>
+              </button>
+            )}
+            {!hiddenSections.bankList && !reorderAccounts && (
               <button
                 type="button"
                 onClick={() => {
@@ -882,39 +929,72 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </form>
         )}
 
+        {reorderAccounts && (
+          <p className="mb-2 rounded-xl bg-emerald-50/70 px-3 py-2 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+            {isBn
+              ? 'উপরে/নিচে তীর বাটনে চেপে ব্যাংক ও ওয়ালেটের ক্রম ঠিক করুন। সাজানো শেষ হলে "শেষ" চাপুন।'
+              : 'Use the up/down arrows to arrange banks & wallets. Tap "Done" when finished.'}
+          </p>
+        )}
+
         <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
-          {accounts.map((acc) => {
+          {accounts.map((acc, idx) => {
             const txCount = transactionCountByAccount[acc.id] ?? 0;
             return (
               <div key={acc.id} className="flex items-center justify-between gap-3 py-3">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                    {acc.name}
+                    {reorderAccounts ? `${idx + 1}. ${acc.name}` : acc.name}
                   </p>
                   <p className="text-xs text-neutral-500 dark:text-neutral-400">
                     {acc.currency} · <span className="capitalize">{acc.type}</span> · {txCount} transactions
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-sm font-semibold tabular-nums text-neutral-800 dark:text-neutral-200">
-                    {formatMoney(accountBalances[acc.id] ?? 0, acc.currency, settings.currencyDisplay)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleEditAccount(acc)}
-                    aria-label={t.actions.edit}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg text-neutral-400 hover:bg-neutral-100 hover:text-emerald-700 dark:hover:bg-neutral-800"
-                  >
-                    <Pencil className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteAccount(acc)}
-                    aria-label={t.actions.delete}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                <div className="flex items-center gap-1.5">
+                  {reorderAccounts && onMoveAccount ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => onMoveAccount(acc.id, 'up')}
+                        aria-label={isBn ? 'উপরে নিন' : 'Move up'}
+                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-30 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200 dark:hover:bg-emerald-950/40"
+                      >
+                        <ArrowUp className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === accounts.length - 1}
+                        onClick={() => onMoveAccount(acc.id, 'down')}
+                        aria-label={isBn ? 'নিচে নিন' : 'Move down'}
+                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-30 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200 dark:hover:bg-emerald-950/40"
+                      >
+                        <ArrowDown className="h-4 w-4" />
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-mono text-sm font-semibold tabular-nums text-neutral-800 dark:text-neutral-200">
+                        {formatMoney(accountBalances[acc.id] ?? 0, acc.currency, settings.currencyDisplay)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleEditAccount(acc)}
+                        aria-label={t.actions.edit}
+                        className="flex h-9 w-9 items-center justify-center rounded-lg text-neutral-400 hover:bg-neutral-100 hover:text-emerald-700 dark:hover:bg-neutral-800"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteAccount(acc)}
+                        aria-label={t.actions.delete}
+                        className="flex h-9 w-9 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             );
@@ -979,6 +1059,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span>{t.settings.incomeCategories}</span>
               </button>
             </div>
+            {!isCurrentCatSectionHidden && onMoveCategory && activeCategories.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setReorderCategories((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setEditingCatId(null);
+                      setCatName('');
+                    }
+                    return next;
+                  });
+                }}
+                className={`flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                  reorderCategories
+                    ? 'border-emerald-700 bg-emerald-700 text-white dark:border-emerald-600 dark:bg-emerald-600'
+                    : 'border-neutral-200 bg-neutral-50 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-300 dark:hover:bg-neutral-800'
+                }`}
+              >
+                <ArrowUpDown className="h-3.5 w-3.5" />
+                <span>
+                  {reorderCategories
+                    ? isBn
+                      ? 'শেষ'
+                      : 'Done'
+                    : isBn
+                      ? 'সাজান'
+                      : 'Reorder'}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -1143,8 +1254,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </form>
 
-            <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
-              {activeCategories.map((cat) => {
+            {reorderCategories && (
+              <p className="mb-2 rounded-xl bg-emerald-50/70 px-3 py-2 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                {isBn
+                  ? `উপরে/নিচে তীর বাটনে চেপে ${catTab === 'expense' ? 'ব্যয়' : 'আয়'} ক্যাটাগরির ক্রম ঠিক করুন। সাজানো শেষ হলে "শেষ" চাপুন।`
+                  : `Use the up/down arrows to arrange ${catTab} categories. Tap "Done" when finished.`}
+              </p>
+            )}
+
+            <div className={reorderCategories ? 'grid grid-cols-1' : 'grid grid-cols-1 gap-x-6 sm:grid-cols-2'}>
+              {activeCategories.map((cat, idx) => {
                 const isHidden = hiddenCategoryIds.includes(cat.id);
                 return (
                   <div
@@ -1161,7 +1280,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             : 'text-neutral-800 dark:text-neutral-200'
                         }`}
                       >
-                        {cat.name}
+                        {reorderCategories ? `${idx + 1}. ${cat.name}` : cat.name}
                       </span>
                       {isHidden && (
                         <span className="shrink-0 text-[10px] font-medium text-neutral-400 dark:text-neutral-500">
@@ -1169,102 +1288,127 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="flex shrink-0 items-center">
-                      {onToggleHideCategory && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!isHidden && editingCatId === cat.id) {
-                              setEditingCatId(null);
-                              setCatName('');
+                    <div className="flex shrink-0 items-center gap-1">
+                      {reorderCategories && onMoveCategory ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => onMoveCategory(cat.id, catTab, 'up')}
+                            aria-label={isBn ? 'উপরে নিন' : 'Move up'}
+                            className="flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-30 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200 dark:hover:bg-emerald-950/40"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === activeCategories.length - 1}
+                            onClick={() => onMoveCategory(cat.id, catTab, 'down')}
+                            aria-label={isBn ? 'নিচে নিন' : 'Move down'}
+                            className="flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-30 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200 dark:hover:bg-emerald-950/40"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          {onToggleHideCategory && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!isHidden && editingCatId === cat.id) {
+                                  setEditingCatId(null);
+                                  setCatName('');
+                                }
+                                onToggleHideCategory(cat.id);
+                              }}
+                              title={
+                                isHidden
+                                  ? settings.language === 'bn'
+                                    ? 'দেখান (Unhide)'
+                                    : 'Show category'
+                                  : settings.language === 'bn'
+                                    ? 'লুকান (Hide)'
+                                    : 'Hide category'
+                              }
+                              aria-label={isHidden ? 'Show category' : 'Hide category'}
+                              className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                                isHidden
+                                  ? 'text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/50'
+                                  : 'text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800'
+                              }`}
+                            >
+                              {isHidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isHidden}
+                            onClick={() => {
+                              if (isHidden) return;
+                              setEditingCatId(cat.id);
+                              setCatName(cat.name);
+                              window.requestAnimationFrame(() => {
+                                catInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                setTimeout(() => {
+                                  catInputRef.current?.focus({ preventScroll: true });
+                                  catInputRef.current?.select();
+                                }, 180);
+                              });
+                            }}
+                            title={
+                              isHidden
+                                ? isBn
+                                  ? 'আনহাইড করে এডিট করুন'
+                                  : 'Unhide to edit'
+                                : t.actions.edit
                             }
-                            onToggleHideCategory(cat.id);
-                          }}
-                          title={
-                            isHidden
-                              ? settings.language === 'bn'
-                                ? 'দেখান (Unhide)'
-                                : 'Show category'
-                              : settings.language === 'bn'
-                                ? 'লুকান (Hide)'
-                                : 'Hide category'
-                          }
-                          aria-label={isHidden ? 'Show category' : 'Hide category'}
-                          className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-                            isHidden
-                              ? 'text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/50'
-                              : 'text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800'
-                          }`}
-                        >
-                          {isHidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                        </button>
+                            aria-label={
+                              isHidden
+                                ? isBn
+                                  ? 'আনহাইড করে এডিট করুন'
+                                  : 'Unhide to edit'
+                                : t.actions.edit
+                            }
+                            className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                              isHidden
+                                ? 'cursor-not-allowed text-neutral-300 dark:text-neutral-700'
+                                : 'text-neutral-400 hover:bg-neutral-100 hover:text-emerald-700 dark:hover:bg-neutral-800'
+                            }`}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isHidden}
+                            onClick={() => {
+                              if (isHidden) return;
+                              onDeleteCategory(cat);
+                            }}
+                            title={
+                              isHidden
+                                ? isBn
+                                  ? 'আনহাইড করে মুছুন'
+                                  : 'Unhide to delete'
+                                : t.actions.delete
+                            }
+                            aria-label={
+                              isHidden
+                                ? isBn
+                                  ? 'আনহাইড করে মুছুন'
+                                  : 'Unhide to delete'
+                                : t.actions.delete
+                            }
+                            className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                              isHidden
+                                ? 'cursor-not-allowed text-neutral-300 dark:text-neutral-700'
+                                : 'text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60'
+                            }`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
                       )}
-                      <button
-                        type="button"
-                        disabled={isHidden}
-                        onClick={() => {
-                          if (isHidden) return;
-                          setEditingCatId(cat.id);
-                          setCatName(cat.name);
-                          window.requestAnimationFrame(() => {
-                            catInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                            setTimeout(() => {
-                              catInputRef.current?.focus({ preventScroll: true });
-                              catInputRef.current?.select();
-                            }, 180);
-                          });
-                        }}
-                        title={
-                          isHidden
-                            ? isBn
-                              ? 'আনহাইড করে এডিট করুন'
-                              : 'Unhide to edit'
-                            : t.actions.edit
-                        }
-                        aria-label={
-                          isHidden
-                            ? isBn
-                              ? 'আনহাইড করে এডিট করুন'
-                              : 'Unhide to edit'
-                            : t.actions.edit
-                        }
-                        className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-                          isHidden
-                            ? 'cursor-not-allowed text-neutral-300 dark:text-neutral-700'
-                            : 'text-neutral-400 hover:bg-neutral-100 hover:text-emerald-700 dark:hover:bg-neutral-800'
-                        }`}
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isHidden}
-                        onClick={() => {
-                          if (isHidden) return;
-                          onDeleteCategory(cat);
-                        }}
-                        title={
-                          isHidden
-                            ? isBn
-                              ? 'আনহাইড করে মুছুন'
-                              : 'Unhide to delete'
-                            : t.actions.delete
-                        }
-                        aria-label={
-                          isHidden
-                            ? isBn
-                              ? 'আনহাইড করে মুছুন'
-                              : 'Unhide to delete'
-                            : t.actions.delete
-                        }
-                        className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-                          isHidden
-                            ? 'cursor-not-allowed text-neutral-300 dark:text-neutral-700'
-                            : 'text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60'
-                        }`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
                     </div>
                   </div>
                 );
