@@ -489,7 +489,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         total,
         items: entries.map((e, idx) => ({
           ...e,
-          pct: total > 0 ? Math.round((e.value / total) * 100) : 0,
+          pct: total > 0 ? (e.value / total) * 100 : 0,
           color: CATEGORY_COLORS[idx % CATEGORY_COLORS.length],
         })),
       };
@@ -948,7 +948,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     {items.map((item) => (
                       <div key={item.name} className="flex items-start justify-between gap-3 py-2.5 text-sm">
                         <span className="min-w-0 flex-1 break-words leading-snug text-neutral-700 dark:text-neutral-300">
-                          {item.name} · <span className="whitespace-nowrap text-xs text-neutral-400">{item.pct}%</span>
+                          {item.name} ·{' '}
+                          <span className="whitespace-nowrap text-xs text-neutral-400">
+                            {item.pct > 0 && item.pct < 0.1
+                              ? '<0.1%'
+                              : item.pct < 1 && item.pct > 0
+                                ? `${item.pct.toFixed(1)}%`
+                                : `${Math.round(item.pct)}%`}
+                          </span>
                         </span>
                         <span className="shrink-0 whitespace-nowrap font-mono text-sm font-semibold leading-snug tabular-nums text-neutral-900 dark:text-neutral-100">
                           {formatMoney(item.value, curr, currencyDisplay)}
