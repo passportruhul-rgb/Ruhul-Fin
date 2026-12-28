@@ -173,9 +173,51 @@ export function applyOrderByIds<T extends { id: string }>(items: T[], orderIds: 
   });
 }
 
+export type TransactionSubFilter =
+  | 'all'
+  | 'actual_expense'
+  | 'actual_income'
+  | 'vat_fee'
+  | 'transfer'
+  | 'remittance'
+  | 'remittance_out'
+  | 'remittance_in'
+  | 'loan'
+  | 'loan_taken'
+  | 'loan_given'
+  | 'loan_repay_paid'
+  | 'loan_repay_received'
+  | 'investment'
+  | 'inv_principal'
+  | 'inv_return'
+  | 'inv_profit'
+  | 'inv_loss';
+
+const VALID_SUB_FILTERS = new Set<TransactionSubFilter>([
+  'all',
+  'actual_expense',
+  'actual_income',
+  'vat_fee',
+  'transfer',
+  'remittance',
+  'remittance_out',
+  'remittance_in',
+  'loan',
+  'loan_taken',
+  'loan_given',
+  'loan_repay_paid',
+  'loan_repay_received',
+  'investment',
+  'inv_principal',
+  'inv_return',
+  'inv_profit',
+  'inv_loss',
+]);
+
 export interface TransactionsListFilterState {
   search: string;
   typeFilter: 'all' | 'income' | 'expense' | 'transfer';
+  subFilter?: TransactionSubFilter;
   currencyFilter: string;
   accountFilter: string;
   dateMode: 'all' | 'month' | 'year';
@@ -191,6 +233,11 @@ export function getTransactionsListFilters(): Partial<TransactionsListFilterStat
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<TransactionsListFilterState>;
     if (!parsed || typeof parsed !== 'object') return null;
+    const subFilter =
+      typeof parsed.subFilter === 'string' &&
+      VALID_SUB_FILTERS.has(parsed.subFilter as TransactionSubFilter)
+        ? (parsed.subFilter as TransactionSubFilter)
+        : 'all';
     return {
       search: typeof parsed.search === 'string' ? parsed.search : '',
       typeFilter:
@@ -199,6 +246,7 @@ export function getTransactionsListFilters(): Partial<TransactionsListFilterStat
         parsed.typeFilter === 'transfer'
           ? parsed.typeFilter
           : 'all',
+      subFilter,
       currencyFilter: typeof parsed.currencyFilter === 'string' ? parsed.currencyFilter : 'all',
       accountFilter: typeof parsed.accountFilter === 'string' ? parsed.accountFilter : 'all',
       dateMode:

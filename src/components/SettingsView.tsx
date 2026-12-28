@@ -1715,7 +1715,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       })()}
                     </span>
                     । নির্ধারিত সময়ে অ্যাপ খুললে একই ফাইল (
-                    <span className="font-mono">ruhul-finance-auto-backup.json</span>) অটো রিরাইট হয়ে আপডেট হবে; Google Drive-এ রাখতে এক ক্লিকে শেয়ার বাটন চাপুন।
+                    <span className="font-mono">ruhul-finance-auto-backup.json</span>) আপডেট হয় (Android অ্যাপে ফোনের Documents ফোল্ডারে, আর Chrome-এ ব্রাউজার মেমরিতে)। Chrome ক্লিয়ার ডাটা দিলে ব্রাউজার মেমরির কপি মুছে যাবে—তাই মাঝে মাঝে উপরের বাটনে ডাউনলোড করে রাখুন বা Google Drive-এ শেয়ার করুন।
                   </>
                 ) : (
                   <>
@@ -1728,7 +1728,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           : 'Soon';
                       })()}
                     </span>
-                    . Rewrites <span className="font-mono">ruhul-finance-auto-backup.json</span> automatically when opened; tap Share anytime to update your Google Drive copy.
+                    . Updates <span className="font-mono">ruhul-finance-auto-backup.json</span> automatically (in Documents on Android APK, or browser memory in Chrome). Clearing Chrome data deletes the browser copy, so download a timestamped backup file or share to Google Drive regularly.
                   </>
                 )}
               </p>

@@ -14,13 +14,14 @@ import {
   clearTransactionsListFilters,
   getTransactionsListFilters,
   setTransactionsListFilters,
+  TransactionSubFilter,
 } from '../db/repository';
 import {
   downloadTextFile,
   exportTransactionsCsv,
   formatMoney,
   getCurrentMonthKey,
-  getTodayIso,
+  getDownloadTimestamp,
   isRemittanceTx,
   isVatFeeTx,
 } from '../utils/finance';
@@ -60,6 +61,9 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
   const [typeFilter, setTypeFilter] = useState<'all' | TransactionType>(
     () => initialFilters?.typeFilter ?? 'all'
   );
+  const [subFilter, setSubFilter] = useState<TransactionSubFilter>(
+    () => initialFilters?.subFilter ?? 'all'
+  );
   const [currencyFilter, setCurrencyFilter] = useState<'all' | Currency>(
     () => (initialFilters?.currencyFilter as 'all' | Currency) || 'all'
   );
@@ -82,13 +86,23 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
     setTransactionsListFilters({
       search,
       typeFilter,
+      subFilter,
       currencyFilter,
       accountFilter,
       dateMode,
       selectedMonth,
       selectedYear,
     });
-  }, [search, typeFilter, currencyFilter, accountFilter, dateMode, selectedMonth, selectedYear]);
+  }, [
+    search,
+    typeFilter,
+    subFilter,
+    currencyFilter,
+    accountFilter,
+    dateMode,
+    selectedMonth,
+    selectedYear,
+  ]);
 
   // Safely fall back only if accounts are loaded and the saved account no longer exists
   useEffect(() => {
@@ -101,9 +115,73 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
     }
   }, [accounts, accountFilter]);
 
+  const handleTypeFilterChange = (nextType: 'all' | TransactionType) => {
+    setTypeFilter(nextType);
+    if (nextType === 'transfer' && subFilter !== 'all' && subFilter !== 'transfer') {
+      setSubFilter('all');
+    } else if (
+      nextType === 'income' &&
+      [
+        'actual_expense',
+        'vat_fee',
+        'transfer',
+        'remittance_out',
+        'loan_given',
+        'loan_repay_paid',
+        'inv_principal',
+        'inv_loss',
+      ].includes(subFilter)
+    ) {
+      setSubFilter('all');
+    } else if (
+      nextType === 'expense' &&
+      [
+        'actual_income',
+        'transfer',
+        'remittance_in',
+        'loan_taken',
+        'loan_repay_received',
+        'inv_return',
+        'inv_profit',
+      ].includes(subFilter)
+    ) {
+      setSubFilter('all');
+    }
+  };
+
+  const handleSubFilterChange = (nextSub: TransactionSubFilter) => {
+    setSubFilter(nextSub);
+    if (nextSub === 'transfer') {
+      setTypeFilter('transfer');
+    } else if (
+      nextSub === 'actual_expense' ||
+      nextSub === 'vat_fee' ||
+      nextSub === 'remittance_out' ||
+      nextSub === 'loan_given' ||
+      nextSub === 'loan_repay_paid' ||
+      nextSub === 'inv_principal' ||
+      nextSub === 'inv_loss'
+    ) {
+      setTypeFilter('expense');
+    } else if (
+      nextSub === 'actual_income' ||
+      nextSub === 'remittance_in' ||
+      nextSub === 'loan_taken' ||
+      nextSub === 'loan_repay_received' ||
+      nextSub === 'inv_return' ||
+      nextSub === 'inv_profit'
+    ) {
+      setTypeFilter('income');
+    } else {
+      setTypeFilter('all');
+    }
+    setVisibleCount(60);
+  };
+
   const hasActiveFilters =
     search.trim() !== '' ||
     typeFilter !== 'all' ||
+    subFilter !== 'all' ||
     currencyFilter !== 'all' ||
     accountFilter !== 'all' ||
     dateMode !== 'all';
@@ -111,6 +189,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
   const handleResetFilters = () => {
     setSearch('');
     setTypeFilter('all');
+    setSubFilter('all');
     setCurrencyFilter('all');
     setAccountFilter('all');
     setDateMode('all');
@@ -132,6 +211,11 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
   const datePrefix =
     dateMode === 'month' ? selectedMonth : dateMode === 'year' ? selectedYear : '';
 
+  const categoryMap = useMemo(
+    () => new Map(categories.map((c) => [c.id, c.name])),
+    [categories]
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return [...transactions]
@@ -145,6 +229,77 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
           tx.toAccountId !== accountFilter
         ) {
           return false;
+        }
+        if (subFilter !== 'all') {
+          const isRemit = isRemittanceTx(tx, categoryMap);
+          const isFee = isVatFeeTx(tx, categoryMap);
+          switch (subFilter) {
+            case 'actual_expense':
+              if (tx.type !== 'expense' || tx.noAccountImpact || tx.refAction || isRemit || isFee) {
+                return false;
+              }
+              break;
+            case 'actual_income':
+              if (tx.type !== 'income' || tx.noAccountImpact || tx.refAction || isRemit) {
+                return false;
+              }
+              break;
+            case 'vat_fee':
+              if (tx.type !== 'expense' || tx.noAccountImpact || tx.refAction || isRemit || !isFee) {
+                return false;
+              }
+              break;
+            case 'transfer':
+              if (tx.type !== 'transfer') return false;
+              break;
+            case 'remittance':
+              if (tx.type === 'transfer' || tx.noAccountImpact || tx.refAction || !isRemit) {
+                return false;
+              }
+              break;
+            case 'remittance_out':
+              if (tx.type !== 'expense' || tx.noAccountImpact || tx.refAction || !isRemit) {
+                return false;
+              }
+              break;
+            case 'remittance_in':
+              if (tx.type !== 'income' || tx.noAccountImpact || tx.refAction || !isRemit) {
+                return false;
+              }
+              break;
+            case 'loan':
+              if (
+                tx.refAction !== 'loan_taken' &&
+                tx.refAction !== 'loan_given' &&
+                tx.refAction !== 'loan_repay_paid' &&
+                tx.refAction !== 'loan_repay_received'
+              ) {
+                return false;
+              }
+              break;
+            case 'loan_taken':
+            case 'loan_given':
+            case 'loan_repay_paid':
+            case 'loan_repay_received':
+              if (tx.refAction !== subFilter) return false;
+              break;
+            case 'investment':
+              if (
+                tx.refAction !== 'inv_principal' &&
+                tx.refAction !== 'inv_return' &&
+                tx.refAction !== 'inv_profit' &&
+                tx.refAction !== 'inv_loss'
+              ) {
+                return false;
+              }
+              break;
+            case 'inv_principal':
+            case 'inv_return':
+            case 'inv_profit':
+            case 'inv_loss':
+              if (tx.refAction !== subFilter) return false;
+              break;
+          }
         }
         if (q) {
           const acc = accounts.find((a) => a.id === tx.accountId)?.name ?? '';
@@ -164,16 +319,22 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
           ? b.createdAt.localeCompare(a.createdAt)
           : b.date.localeCompare(a.date)
       );
-  }, [transactions, search, datePrefix, typeFilter, currencyFilter, accountFilter, accounts, categories]);
+  }, [
+    transactions,
+    search,
+    datePrefix,
+    typeFilter,
+    subFilter,
+    currencyFilter,
+    accountFilter,
+    accounts,
+    categories,
+    categoryMap,
+  ]);
 
   const activeCurrencies = useMemo(
     () => getActiveCurrencies({ accounts, transactions }),
     [accounts, transactions]
-  );
-
-  const categoryMap = useMemo(
-    () => new Map(categories.map((c) => [c.id, c.name])),
-    [categories]
   );
 
   // Separate per-currency flow breakdown (never combines currencies; every sub-bucket sums to its total)
@@ -286,8 +447,9 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
   }, [currencyFilter, totals, activeCurrencies]);
 
   const handleExportCsv = () => {
+    const startedAt = getDownloadTimestamp();
     const csv = exportTransactionsCsv(filtered, accounts, categories);
-    downloadTextFile(csv, `ruhul-finance-transactions-${getTodayIso()}.csv`, 'text/csv;charset=utf-8;');
+    downloadTextFile(csv, `ruhul-finance-transactions-${startedAt}.csv`, 'text/csv;charset=utf-8;');
   };
 
   return (
@@ -342,7 +504,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
               <button
                 key={type}
                 type="button"
-                onClick={() => setTypeFilter(type)}
+                onClick={() => handleTypeFilterChange(type)}
                 className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
                   typeFilter === type
                     ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
@@ -424,6 +586,68 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
             </select>
           )}
 
+          <select
+            value={subFilter}
+            onChange={(e) => handleSubFilterChange(e.target.value as TransactionSubFilter)}
+            aria-label={language === 'bn' ? 'লেনদেনের ধরন অনুযায়ী ফিল্টার' : 'Filter by kind'}
+            className="min-h-[40px] max-w-full rounded-xl border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200"
+          >
+            <option value="all">{language === 'bn' ? 'সব ধরন' : 'All Kinds'}</option>
+            <optgroup label={language === 'bn' ? 'প্রকৃত আয় ও ব্যয়' : 'Actual Flow'}>
+              <option value="actual_expense">
+                {language === 'bn' ? 'একচুয়াল ব্যয়' : 'Actual Expense'}
+              </option>
+              <option value="actual_income">
+                {language === 'bn' ? 'প্রকৃত আয়' : 'Actual Income'}
+              </option>
+              <option value="vat_fee">
+                {language === 'bn' ? 'ভ্যাট/ট্যাক্স ও ফি' : 'VAT / Fee'}
+              </option>
+            </optgroup>
+            <optgroup label={language === 'bn' ? 'ট্রান্সফার ও রেমিট্যান্স' : 'Transfer & Remittance'}>
+              <option value="transfer">
+                {language === 'bn' ? 'ট্রান্সফার' : 'Transfer'}
+              </option>
+              <option value="remittance">
+                {language === 'bn' ? 'রেমিট্যান্স (সব)' : 'Remittance (All)'}
+              </option>
+              <option value="remittance_out">
+                {language === 'bn' ? 'রেমিট্যান্স পাঠানো' : 'Remittance Out'}
+              </option>
+              <option value="remittance_in">
+                {language === 'bn' ? 'রেমিট্যান্স প্রাপ্তি' : 'Remittance In'}
+              </option>
+            </optgroup>
+            <optgroup label={language === 'bn' ? 'ঋণ / লোন' : 'Loans'}>
+              <option value="loan">{language === 'bn' ? 'লোন (সব)' : 'Loan (All)'}</option>
+              <option value="loan_taken">{language === 'bn' ? 'ঋণ নেয়া' : 'Loan Taken'}</option>
+              <option value="loan_given">{language === 'bn' ? 'ঋণ দেয়া' : 'Loan Given'}</option>
+              <option value="loan_repay_paid">
+                {language === 'bn' ? 'লোন পরিশোধ (প্রদত্ত)' : 'Loan Repaid (Paid)'}
+              </option>
+              <option value="loan_repay_received">
+                {language === 'bn' ? 'লোন ফেরত পাওয়া' : 'Loan Repaid (In)'}
+              </option>
+            </optgroup>
+            <optgroup label={language === 'bn' ? 'বিনিয়োগ' : 'Investments'}>
+              <option value="investment">
+                {language === 'bn' ? 'বিনিয়োগ (সব)' : 'Investment (All)'}
+              </option>
+              <option value="inv_principal">
+                {language === 'bn' ? 'বিনিয়োগ মূলধন' : 'Capital Invested'}
+              </option>
+              <option value="inv_return">
+                {language === 'bn' ? 'মূলধন ফেরত' : 'Capital Return'}
+              </option>
+              <option value="inv_profit">
+                {language === 'bn' ? 'বিনিয়োগ লাভ' : 'Investment Profit'}
+              </option>
+              <option value="inv_loss">
+                {language === 'bn' ? 'বিনিয়োগ লস' : 'Investment Loss'}
+              </option>
+            </optgroup>
+          </select>
+
           {hasActiveFilters && (
             <button
               type="button"
@@ -478,12 +702,13 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
           const netTransfer = item.transferIn - item.transferOut;
           const netWithTransfer = item.totalIn + item.transferIn - (item.totalOut + item.transferOut);
 
-          // Show exact reconciled account balance when viewing a single account across all time with no search filter
+          // Show exact reconciled account balance when viewing a single account across all time with no extra filter
           const canShowReconciledBalance =
             isSpecificAccount &&
             selectedAcc !== undefined &&
             selectedAcc.currency === curr &&
             typeFilter === 'all' &&
+            subFilter === 'all' &&
             dateMode === 'all' &&
             search.trim() === '';
           const openingBal = canShowReconciledBalance ? selectedAcc.openingBalance : 0;
@@ -508,10 +733,19 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
             { label: isBn ? 'বিনিয়োগ লস' : 'Invest Loss', value: item.invLoss },
           ].filter((r) => r.value > 0);
 
-          const showIncome = typeFilter === 'all' || typeFilter === 'income';
-          const showExpense = typeFilter === 'all' || typeFilter === 'expense';
+          const isGroupSubFilter =
+            subFilter === 'remittance' || subFilter === 'loan' || subFilter === 'investment';
+          const showIncome =
+            isGroupSubFilter
+              ? item.totalIn > 0 || (item.totalOut === 0 && item.paperLoss === 0)
+              : typeFilter === 'all' || typeFilter === 'income';
+          const showExpense =
+            isGroupSubFilter
+              ? item.totalOut > 0 || item.paperLoss > 0 || item.totalIn === 0
+              : typeFilter === 'all' || typeFilter === 'expense';
           const showTransfer =
-            typeFilter === 'transfer' || (typeFilter === 'all' && item.transfer > 0);
+            typeFilter === 'transfer' ||
+            (typeFilter === 'all' && subFilter === 'all' && item.transfer > 0);
 
           const activeSectionCount =
             (showIncome ? 1 : 0) + (showExpense ? 1 : 0) + (showTransfer ? 1 : 0);

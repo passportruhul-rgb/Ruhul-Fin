@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import type { jsPDF as JsPdfInstance } from 'jspdf';
+import { getDownloadTimestamp } from './finance';
 
 interface ExportOptions {
   element: HTMLElement;
@@ -570,7 +571,7 @@ export async function printElement({
   if (Capacitor.isNativePlatform()) {
     return exportElementAsPdf({
       element,
-      filename: filename || `ruhul-finance-print-${Date.now()}.pdf`,
+      filename: filename || `ruhul-finance-print-${getDownloadTimestamp()}.pdf`,
       isDark,
       title,
     });

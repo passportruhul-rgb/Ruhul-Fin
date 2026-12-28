@@ -11,7 +11,7 @@ import {
   shareSavedResult,
   triggerBlobDownload,
 } from '../utils/exportMedia';
-import { getTodayIso } from '../utils/finance';
+import { getDownloadTimestamp } from '../utils/finance';
 
 interface ExportMediaButtonsProps {
   targetRef?: React.RefObject<HTMLElement | null>;
@@ -59,12 +59,13 @@ export const ExportMediaButtons: React.FC<ExportMediaButtonsProps> = ({
   const handleImage = async () => {
     if (busy) return;
     setBusy('image');
+    const startedAt = getDownloadTimestamp();
     try {
       const el = await resolveElement();
       if (!el) return;
       const result = await exportElementAsImage({
         element: el,
-        filename: `${filenameBase}-${getTodayIso()}.png`,
+        filename: `${filenameBase}-${startedAt}.png`,
         isDark,
         title,
       });
@@ -91,12 +92,13 @@ export const ExportMediaButtons: React.FC<ExportMediaButtonsProps> = ({
   const handlePdf = async () => {
     if (busy) return;
     setBusy('pdf');
+    const startedAt = getDownloadTimestamp();
     try {
       const el = await resolveElement();
       if (!el) return;
       const result = await exportElementAsPdf({
         element: el,
-        filename: `${filenameBase}-${getTodayIso()}.pdf`,
+        filename: `${filenameBase}-${startedAt}.pdf`,
         isDark,
         title,
       });
@@ -123,12 +125,13 @@ export const ExportMediaButtons: React.FC<ExportMediaButtonsProps> = ({
   const handlePrint = async () => {
     if (busy) return;
     setBusy('print');
+    const startedAt = getDownloadTimestamp();
     try {
       const el = await resolveElement();
       if (!el) return;
       const result = await printElement({
         element: el,
-        filename: `${filenameBase}-${getTodayIso()}.pdf`,
+        filename: `${filenameBase}-${startedAt}.pdf`,
         isDark,
         title,
       });
@@ -157,12 +160,13 @@ export const ExportMediaButtons: React.FC<ExportMediaButtonsProps> = ({
   const handleShare = async () => {
     if (busy) return;
     setBusy('share');
+    const startedAt = getDownloadTimestamp();
     try {
       const el = await resolveElement();
       if (!el) return;
       const shared = await shareElementAsImage({
         element: el,
-        filename: `${filenameBase}-${getTodayIso()}.png`,
+        filename: `${filenameBase}-${startedAt}.png`,
         isDark,
         title,
       });

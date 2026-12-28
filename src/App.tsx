@@ -86,7 +86,7 @@ import {
   computeAllAccountBalances,
   computeCurrencySummary,
   formatMoney,
-  getTodayIso,
+  getDownloadTimestamp,
   isRemittanceCategoryName,
   isVatFeeTx,
 } from './utils/finance';
@@ -1563,6 +1563,80 @@ export default function App() {
     notify(t.messages.txDeleted, 'info');
   };
 
+  const handleUpdateInvestment = (
+    payload: Omit<Investment, 'id' | 'entries' | 'createdAt' | 'updatedAt'>,
+    invId: string
+  ) => {
+    if (!canOperate) return;
+    const existing = db.investments.find((i) => i.id === invId);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    const updatedInv: Investment = {
+      ...existing,
+      ...payload,
+      updatedAt: now,
+    };
+
+    const linkedPrincipalTxs = db.transactions.filter(
+      (tx) =>
+        tx.refType === 'investment' &&
+        tx.refId === invId &&
+        tx.refAction === 'inv_principal'
+    );
+    const updatedTxsToSync: Transaction[] = [];
+
+    let nextTransactions = db.transactions;
+    if (linkedPrincipalTxs.length === 1) {
+      const targetTx = linkedPrincipalTxs[0];
+      const defaultOldDesc = `Investment: ${existing.name}`;
+      const nextDesc =
+        targetTx.description === defaultOldDesc
+          ? `Investment: ${payload.name}`
+          : targetTx.description;
+      const syncedTx: Transaction = {
+        ...targetTx,
+        date: payload.date,
+        currency: payload.currency,
+        accountId: payload.accountId ?? targetTx.accountId,
+        amount: payload.principalAmount,
+        description: nextDesc,
+        notes: payload.notes,
+        refName: payload.name,
+        updatedAt: now,
+      };
+      updatedTxsToSync.push(syncedTx);
+      nextTransactions = db.transactions.map((tx) => (tx.id === targetTx.id ? syncedTx : tx));
+    } else if (existing.name !== payload.name) {
+      nextTransactions = db.transactions.map((tx) => {
+        if (tx.refType === 'investment' && tx.refId === invId) {
+          const syncedTx: Transaction = { ...tx, refName: payload.name, updatedAt: now };
+          updatedTxsToSync.push(syncedTx);
+          return syncedTx;
+        }
+        return tx;
+      });
+    }
+
+    setDb((prev) => ({
+      ...prev,
+      investments: prev.investments.map((item) => (item.id === invId ? updatedInv : item)),
+      transactions: nextTransactions,
+    }));
+
+    if (syncUser) {
+      void saveInvestmentToCloud(syncUser.uid, updatedInv);
+      for (const tx of updatedTxsToSync) {
+        void saveTransactionToCloud(syncUser.uid, tx);
+      }
+    }
+    notify(
+      db.settings.language === 'bn'
+        ? `"${updatedInv.name}" বিনিয়োগের তথ্য আপডেট হয়েছে।`
+        : `Investment updated for "${updatedInv.name}".`,
+      'success'
+    );
+  };
+
   const handleDeleteInvestment = (inv: Investment) => {
     if (!canOperate) return;
     setPendingConfirm({
@@ -1612,9 +1686,10 @@ export default function App() {
   const handleExportJson = async () => {
     try {
       const json = exportDatabaseToJson(db);
-      const filename = `ruhul-finance-backup-${getTodayIso()}.json`;
+      const nowDate = new Date();
+      const filename = `ruhul-finance-backup-${getDownloadTimestamp(nowDate)}.json`;
       const result = await exportBackupFile(json, filename);
-      const now = new Date().toISOString();
+      const now = nowDate.toISOString();
       setLastBackupAt(now);
       setLastBackupAtState(now);
       setLastBackupExport(result);
@@ -1633,8 +1708,8 @@ export default function App() {
       setLastBackupMetaState(nextMeta);
       notify(
         db.settings.language === 'bn'
-          ? `ব্যাকাপ সেভ হয়েছে: ${result.folder}`
-          : `Backup saved to ${result.folder}`,
+          ? `ব্যাকাপ সেভ হয়েছে: ${result.filename}`
+          : `Backup saved: ${result.filename}`,
         'success'
       );
     } catch (err) {
@@ -1899,7 +1974,7 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#F6F8F7] text-[#0F1F18] transition-colors dark:bg-[#0A110E] dark:text-[#EDF4F0]">
+    <div className="min-h-[100dvh] overflow-x-clip bg-[#F6F8F7] text-[#0F1F18] transition-colors dark:bg-[#0A110E] dark:text-[#EDF4F0]">
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
 
       <ConfirmDialog
@@ -1913,7 +1988,7 @@ export default function App() {
         onCancel={() => setPendingConfirm(null)}
       />
 
-      <div className="mx-auto flex min-h-screen w-full max-w-[1440px]">
+      <div className="mx-auto flex min-h-[100dvh] w-full max-w-[1440px]">
         {/* Desktop Sidebar */}
         <aside className="sticky top-0 hidden h-screen w-[248px] shrink-0 flex-col border-r border-neutral-200 bg-white px-4 py-6 dark:border-neutral-800 dark:bg-[#0E1713] lg:flex">
           <button
@@ -2042,7 +2117,7 @@ export default function App() {
         </aside>
 
         {/* Main area */}
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col overflow-x-clip">
           {/* Compact Mobile Header (opaque for smooth 60fps Android scrolling) */}
           <header className="sticky top-0 z-30 flex h-[50px] items-center justify-between border-b border-neutral-200 bg-white px-4 dark:border-neutral-800 dark:bg-[#0E1713] lg:hidden">
             <button
@@ -2089,7 +2164,7 @@ export default function App() {
           </header>
 
           {/* Content viewport */}
-          <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 pt-5 sm:px-6 lg:px-8 lg:pb-10 lg:pt-8">
+          <main className="mx-auto w-full max-w-6xl flex-1 overflow-x-clip px-4 pb-24 pt-5 sm:px-6 lg:px-8 lg:pb-10 lg:pt-8">
             {activeTab === 'home' && (
               <DashboardView
                 accounts={orderedAccounts}
@@ -2218,6 +2293,7 @@ export default function App() {
                   currencyDisplay={db.settings.currencyDisplay}
                   t={t}
                   onOpenUnifiedAdd={handleOpenUnifiedAdd}
+                  onUpdateInvestment={handleUpdateInvestment}
                   onDeleteInvestment={handleDeleteInvestment}
                   onDeleteEntry={handleDeleteInvestmentEntry}
                   onNotify={notify}
@@ -2287,7 +2363,7 @@ export default function App() {
       {/* Fixed Bottom Navigation Bar (Mobile — all 7 destinations) */}
       <nav
         aria-label="Mobile bottom navigation"
-        className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-neutral-200 bg-white dark:border-neutral-800 dark:bg-[#0E1713] lg:hidden"
+        className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-neutral-200 bg-white [transform:translateZ(0)] will-change-transform dark:border-neutral-800 dark:bg-[#0E1713] lg:hidden"
       >
         <div className="grid h-[58px] grid-cols-7 items-center px-1">
           {navItems.map((item) => {

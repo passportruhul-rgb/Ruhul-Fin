@@ -449,10 +449,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         currTotals = new Map<string, number>();
         byCurr.set(tx.currency, currTotals);
       }
-      const key = tx.categoryId
-        ? tx.categoryId
-        : isRemittanceTx(tx, categoryMap)
-          ? '__remittance__'
+      const key = isRemittanceTx(tx, categoryMap)
+        ? '__remittance__'
+        : tx.categoryId
+          ? tx.categoryId
           : isVatFeeTx(tx, categoryMap)
             ? '__vat_fee__'
             : 'uncategorized';
@@ -470,6 +470,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const totals = byCurr.get(curr)!;
       const entries = Array.from(totals.entries())
         .map(([catId, value]) => ({
+          id: catId,
           name:
             catId === '__remittance__'
               ? language === 'bn'
@@ -937,7 +938,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         />
                         <Bar dataKey="value" radius={[0, 6, 6, 0]} maxBarSize={22}>
                           {items.map((entry) => (
-                            <Cell key={entry.name} fill={entry.color} />
+                            <Cell key={entry.id} fill={entry.color} />
                           ))}
                         </Bar>
                       </BarChart>
@@ -946,7 +947,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
                   <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
                     {items.map((item) => (
-                      <div key={item.name} className="flex items-start justify-between gap-3 py-2.5 text-sm">
+                      <div key={item.id} className="flex items-start justify-between gap-3 py-2.5 text-sm">
                         <span className="min-w-0 flex-1 break-words leading-snug text-neutral-700 dark:text-neutral-300">
                           {item.name} ·{' '}
                           <span className="whitespace-nowrap text-xs text-neutral-400">
