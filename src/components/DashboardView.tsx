@@ -642,20 +642,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <button
           type="button"
           onClick={() => onNavigate('loans')}
-          className="flex flex-col items-start justify-between rounded-2xl border border-neutral-200 bg-white p-3.5 text-left transition-colors hover:border-amber-300 dark:border-neutral-800 dark:bg-[#121D18] dark:hover:border-amber-800"
+          className="flex flex-col items-start justify-between rounded-2xl border border-rose-200/80 bg-white p-3.5 text-left transition-colors hover:border-rose-400 dark:border-rose-900/60 dark:bg-[#121D18] dark:hover:border-rose-600"
         >
           <div className="flex w-full items-center justify-between gap-1">
-            <span className="text-[11px] font-semibold leading-tight text-neutral-500 dark:text-neutral-400">
+            <span className="text-[11px] font-semibold leading-tight text-rose-700/90 dark:text-rose-300">
               {language === 'bn' ? 'মোট নেওয়া লোন' : 'Loans Taken'}
             </span>
-            <HandCoins className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
+            <HandCoins className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
           </div>
-          <div className="mt-2.5 w-full space-y-0.5 font-mono tabular-nums">
-            <p className="break-words text-xs font-bold leading-snug text-amber-700 dark:text-amber-400">
+          <div className="mt-2.5 w-full space-y-1 font-mono tabular-nums">
+            <p className="inline-block max-w-full break-words rounded-lg border border-rose-200/90 bg-rose-50 px-2 py-0.5 text-xs font-bold leading-snug text-rose-700 shadow-xs shadow-rose-200/80 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300 dark:shadow-rose-950/70">
               {formatMoney(overviewMetrics.loanTakenDue[primarySummaryCurr] ?? 0, primarySummaryCurr, currencyDisplay)}
             </p>
             {secondarySummaryCurr && (
-              <p className="break-words text-[11px] font-medium leading-snug text-neutral-500 dark:text-neutral-400">
+              <p className="break-words text-[11px] font-semibold leading-snug text-rose-600/90 dark:text-rose-300/90">
                 {formatMoney(overviewMetrics.loanTakenDue[secondarySummaryCurr] ?? 0, secondarySummaryCurr, currencyDisplay)}
               </p>
             )}

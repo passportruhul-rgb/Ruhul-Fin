@@ -549,19 +549,72 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Financial Overview Customization */}
       <section className="space-y-5 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
-        <div>
-          <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
-            {isBn
-              ? 'ফাইন্যান্সিয়াল ওভারভিউ কাস্টমাইজ করুন'
-              : 'Financial Overview Display'}
-          </h2>
-          <p className="mt-1 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
-            {isBn
-              ? 'হোম পেজে কোন কোন কারেন্সি কার্ড দেখা যাবে, একসাথে কয়টি দেখা যাবে, ৬টি বক্সে কোন কারেন্সির হিসাব দেখাবে এবং কোন কোন ব্যাংক থাকবে তা এখান থেকে ঠিক করুন।'
-              : 'Choose which currencies, how many cards at once, which summary currency powers the 6 metric boxes, and which accounts appear on Home.'}
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
+              {isBn
+                ? 'ফাইন্যান্সিয়াল ওভারভিউ কাস্টমাইজ করুন'
+                : 'Financial Overview Display'}
+            </h2>
+            {!hiddenSections.overviewCustomize && (
+              <p className="mt-1 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                {isBn
+                  ? 'হোম পেজে কোন কোন কারেন্সি কার্ড দেখা যাবে, একসাথে কয়টি দেখা যাবে, ৬টি বক্সে কোন কারেন্সির হিসাব দেখাবে এবং কোন কোন ব্যাংক থাকবে তা এখান থেকে ঠিক করুন।'
+                  : 'Choose which currencies, how many cards at once, which summary currency powers the 6 metric boxes, and which accounts appear on Home.'}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => toggleHiddenSection('overviewCustomize')}
+            aria-label={
+              hiddenSections.overviewCustomize
+                ? isBn
+                  ? 'ওভারভিউ কাস্টমাইজ দেখান'
+                  : 'Show overview customize'
+                : isBn
+                  ? 'ওভারভিউ কাস্টমাইজ লুকান'
+                  : 'Hide overview customize'
+            }
+            title={
+              hiddenSections.overviewCustomize
+                ? isBn
+                  ? 'ওভারভিউ কাস্টমাইজ দেখান'
+                  : 'Show overview customize'
+                : isBn
+                  ? 'ওভারভিউ কাস্টমাইজ লুকান'
+                  : 'Hide overview customize'
+            }
+            className={`flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+              hiddenSections.overviewCustomize
+                ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300'
+                : 'border-neutral-200 bg-neutral-50 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-300 dark:hover:bg-neutral-800'
+            }`}
+          >
+            {hiddenSections.overviewCustomize ? (
+              <>
+                <EyeOff className="h-3.5 w-3.5" />
+                <span>{isBn ? 'দেখান' : 'Show'}</span>
+              </>
+            ) : (
+              <>
+                <Eye className="h-3.5 w-3.5" />
+                <span>{isBn ? 'লুকান' : 'Hide'}</span>
+              </>
+            )}
+          </button>
         </div>
 
+        {hiddenSections.overviewCustomize ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-neutral-200 bg-neutral-50/70 px-4 py-3 text-xs text-neutral-500 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-400">
+            <span>
+              {isBn
+                ? 'ওভারভিউ কাস্টমাইজ সেটিংস লুকানো আছে — দেখতে বা পরিবর্তন করতে "দেখান" বাটনে চাপুন।'
+                : 'Overview customization settings are hidden — tap "Show" to view or edit.'}
+            </span>
+          </div>
+        ) : (
+          <>
         {/* Select currencies to show on Overview */}
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -695,40 +748,96 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* Which accounts/banks appear in Dashboard */}
         {accounts.length > 0 && (
           <div className="space-y-2 border-t border-neutral-100 pt-4 dark:border-neutral-800">
-            <p className="text-xs font-semibold text-neutral-700 dark:text-neutral-200">
-              {isBn
-                ? 'ওভারভিউতে যে ব্যাংক ও ওয়ালেট দেখা যাবে'
-                : 'Banks & wallets shown on Overview'}
-            </p>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {accounts.map((acc) => {
-                const visible = !hiddenAccountSet.has(acc.id);
-                return (
-                  <label
-                    key={acc.id}
-                    className={`flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs transition-colors ${
-                      visible
-                        ? 'border-emerald-200 bg-emerald-50/50 text-neutral-900 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-neutral-100'
-                        : 'border-neutral-200 bg-neutral-50 text-neutral-500 dark:border-neutral-800 dark:bg-[#0D1612] dark:text-neutral-400'
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={visible}
-                        onChange={() => toggleOverviewAccount(acc.id)}
-                        className="h-4 w-4 shrink-0 rounded accent-emerald-700"
-                      />
-                      <span className="truncate font-medium">{acc.name}</span>
-                    </span>
-                    <span className="shrink-0 font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
-                      {acc.currency}
-                    </span>
-                  </label>
-                );
-              })}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-neutral-700 dark:text-neutral-200">
+                {isBn
+                  ? 'ওভারভিউতে যে ব্যাংক ও ওয়ালেট দেখা যাবে'
+                  : 'Banks & wallets shown on Overview'}
+                <span className="ml-1.5 font-normal text-neutral-500 dark:text-neutral-400">
+                  ({accounts.length})
+                </span>
+              </p>
+              <button
+                type="button"
+                onClick={() => toggleHiddenSection('overviewAccounts')}
+                aria-label={
+                  hiddenSections.overviewAccounts
+                    ? isBn
+                      ? 'ওভারভিউ ব্যাংক তালিকা দেখান'
+                      : 'Show overview banks list'
+                    : isBn
+                      ? 'ওভারভিউ ব্যাংক তালিকা লুকান'
+                      : 'Hide overview banks list'
+                }
+                title={
+                  hiddenSections.overviewAccounts
+                    ? isBn
+                      ? 'ওভারভিউ ব্যাংক তালিকা দেখান'
+                      : 'Show overview banks list'
+                    : isBn
+                      ? 'ওভারভিউ ব্যাংক তালিকা লুকান'
+                      : 'Hide overview banks list'
+                }
+                className={`flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                  hiddenSections.overviewAccounts
+                    ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300'
+                    : 'border-neutral-200 bg-neutral-50 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-300 dark:hover:bg-neutral-800'
+                }`}
+              >
+                {hiddenSections.overviewAccounts ? (
+                  <>
+                    <EyeOff className="h-3.5 w-3.5" />
+                    <span>{isBn ? 'দেখান' : 'Show'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5" />
+                    <span>{isBn ? 'লুকান' : 'Hide'}</span>
+                  </>
+                )}
+              </button>
             </div>
+            {hiddenSections.overviewAccounts ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-neutral-200 bg-neutral-50/70 px-4 py-3 text-xs text-neutral-500 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-400">
+                <span>
+                  {isBn
+                    ? `ওভারভিউ ব্যাংক ও ওয়ালেট তালিকা লুকানো আছে (${accounts.length} টি) — দেখতে "দেখান" বাটনে চাপুন।`
+                    : `Overview banks & wallets list is hidden (${accounts.length}) — tap "Show" to view or edit.`}
+                </span>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {accounts.map((acc) => {
+                  const visible = !hiddenAccountSet.has(acc.id);
+                  return (
+                    <label
+                      key={acc.id}
+                      className={`flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs transition-colors ${
+                        visible
+                          ? 'border-emerald-200 bg-emerald-50/50 text-neutral-900 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-neutral-100'
+                          : 'border-neutral-200 bg-neutral-50 text-neutral-500 dark:border-neutral-800 dark:bg-[#0D1612] dark:text-neutral-400'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={visible}
+                          onChange={() => toggleOverviewAccount(acc.id)}
+                          className="h-4 w-4 shrink-0 rounded accent-emerald-700"
+                        />
+                        <span className="truncate font-medium">{acc.name}</span>
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
+                        {acc.currency}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
           </div>
+        )}
+          </>
         )}
       </section>
 

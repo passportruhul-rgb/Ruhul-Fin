@@ -277,10 +277,10 @@ export const LoansView: React.FC<LoansViewProps> = ({
                   </p>
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs leading-snug text-neutral-500 dark:text-neutral-400">
+                  <p className="text-xs font-medium leading-snug text-rose-600 dark:text-rose-400">
                     {t.loans.taken}
                   </p>
-                  <p className="mt-1 break-words font-mono text-base font-semibold leading-snug tabular-nums text-amber-700 dark:text-amber-400 sm:text-lg">
+                  <p className="mt-1 inline-block max-w-full break-words rounded-lg border border-rose-200/90 bg-rose-50 px-2 py-0.5 font-mono text-base font-bold leading-snug tabular-nums text-rose-700 shadow-xs shadow-rose-200/80 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300 dark:shadow-rose-950/70 sm:text-lg">
                     {formatMoney(item.payable, curr, currencyDisplay)}
                   </p>
                 </div>
@@ -383,7 +383,15 @@ export const LoansView: React.FC<LoansViewProps> = ({
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-snug text-neutral-500 dark:text-neutral-400">
-                      <span className="whitespace-nowrap">{loan.direction === 'given' ? t.loans.given : t.loans.taken}</span>
+                      <span
+                        className={`whitespace-nowrap ${
+                          loan.direction === 'taken'
+                            ? 'font-semibold text-rose-600 dark:text-rose-400'
+                            : ''
+                        }`}
+                      >
+                        {loan.direction === 'given' ? t.loans.given : t.loans.taken}
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span className="whitespace-nowrap">{loan.currency}</span>
                       <span aria-hidden="true">·</span>
@@ -413,10 +421,22 @@ export const LoansView: React.FC<LoansViewProps> = ({
                   </div>
 
                   <div className="shrink-0 text-right">
-                    <p className="whitespace-nowrap text-xs leading-snug text-neutral-500 dark:text-neutral-400">
+                    <p
+                      className={`whitespace-nowrap text-xs leading-snug ${
+                        loan.direction === 'taken' && metrics.remaining > 0
+                          ? 'font-medium text-rose-600 dark:text-rose-400'
+                          : 'text-neutral-500 dark:text-neutral-400'
+                      }`}
+                    >
                       {t.loans.remaining}
                     </p>
-                    <p className="mt-0.5 whitespace-nowrap font-mono text-xl font-bold leading-snug tabular-nums text-neutral-900 dark:text-neutral-50">
+                    <p
+                      className={`mt-1 inline-block whitespace-nowrap font-mono text-xl font-bold leading-snug tabular-nums ${
+                        loan.direction === 'taken' && metrics.remaining > 0
+                          ? 'rounded-xl border border-rose-200/90 bg-rose-50 px-2.5 py-0.5 text-rose-700 shadow-sm shadow-rose-200/80 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300 dark:shadow-rose-950/70'
+                          : 'text-neutral-900 dark:text-neutral-50'
+                      }`}
+                    >
                       {formatMoney(metrics.remaining, loan.currency, currencyDisplay)}
                     </p>
                   </div>
@@ -524,11 +544,18 @@ export const LoansView: React.FC<LoansViewProps> = ({
                       .sort((a, b) => b.date.localeCompare(a.date))
                       .map((tx) => {
                         const accLabel = accountNameById.get(tx.accountId) ?? 'Account';
+                        const isTaken = tx.refAction === 'loan_taken';
                         return (
                           <div key={tx.id} className="flex items-start justify-between gap-3 py-3 text-sm">
                             <div className="min-w-0 flex-1">
-                              <p className="text-xs font-semibold leading-snug text-amber-800 dark:text-amber-300">
-                                {tx.refAction === 'loan_given' ? t.loans.given : t.loans.taken} ·{' '}
+                              <p
+                                className={`text-xs font-semibold leading-snug ${
+                                  isTaken
+                                    ? 'text-rose-700 dark:text-rose-400'
+                                    : 'text-amber-800 dark:text-amber-300'
+                                }`}
+                              >
+                                {isTaken ? t.loans.taken : t.loans.given} ·{' '}
                                 <span className="font-mono font-normal text-neutral-500 dark:text-neutral-400">
                                   {formatDisplayDate(tx.date)} · {accLabel}
                                 </span>
@@ -537,7 +564,13 @@ export const LoansView: React.FC<LoansViewProps> = ({
                                 {tx.description}
                               </p>
                             </div>
-                            <span className="shrink-0 whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                            <span
+                              className={`shrink-0 whitespace-nowrap font-mono text-sm font-semibold tabular-nums ${
+                                isTaken
+                                  ? 'rounded-lg border border-rose-200/80 bg-rose-50 px-2 py-0.5 text-rose-700 shadow-xs shadow-rose-200/70 dark:border-rose-500/35 dark:bg-rose-500/15 dark:text-rose-300 dark:shadow-rose-950/60'
+                                  : 'text-amber-700 dark:text-amber-400'
+                              }`}
+                            >
                               {formatMoney(tx.amount, loan.currency, currencyDisplay)}
                             </span>
                           </div>

@@ -702,17 +702,24 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
           const netTransfer = item.transferIn - item.transferOut;
           const netWithTransfer = item.totalIn + item.transferIn - (item.totalOut + item.transferOut);
 
-          // Show exact reconciled account balance when viewing a single account across all time with no extra filter
+          // Show exact reconciled balance (including opening balance) for both single account and all accounts when viewing all time with no extra filter
           const canShowReconciledBalance =
-            isSpecificAccount &&
-            selectedAcc !== undefined &&
-            selectedAcc.currency === curr &&
             typeFilter === 'all' &&
             subFilter === 'all' &&
             dateMode === 'all' &&
-            search.trim() === '';
-          const openingBal = canShowReconciledBalance ? selectedAcc.openingBalance : 0;
-          const reconciledBalance = openingBal + netWithTransfer;
+            search.trim() === '' &&
+            (isSpecificAccount
+              ? selectedAcc !== undefined && selectedAcc.currency === curr
+              : accounts.some((a) => a.currency === curr));
+          const openingBal = canShowReconciledBalance
+            ? isSpecificAccount
+              ? selectedAcc?.openingBalance ?? 0
+              : accounts
+                  .filter((a) => a.currency === curr)
+                  .reduce((sum, a) => sum + (a.openingBalance || 0), 0)
+            : 0;
+          const reconciledBalance =
+            openingBal + (isSpecificAccount ? netWithTransfer : netReal);
 
           const incomeRows = [
             { label: isBn ? 'প্রকৃত আয়' : 'Actual Income', value: item.actualIncome },
@@ -796,7 +803,13 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
                   <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 font-mono text-[11px] font-medium tabular-nums text-neutral-500 dark:text-neutral-400">
                     {canShowReconciledBalance ? (
                       <span>
-                        {isBn ? 'বর্তমান ব্যালেন্স: ' : 'Balance: '}
+                        {isSpecificAccount
+                          ? isBn
+                            ? 'বর্তমান ব্যালেন্স: '
+                            : 'Balance: '
+                          : isBn
+                            ? 'মোট ব্যালেন্স: '
+                            : 'Total Balance: '}
                         <span
                           className={
                             reconciledBalance >= 0
@@ -1012,7 +1025,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
                       {formatMoney(netReal, curr, currencyDisplay)}
                     </span>
                   </div>
-                  {(item.transferIn > 0 || item.transferOut > 0) && (
+                  {isSpecificAccount && (item.transferIn > 0 || item.transferOut > 0) && (
                     <div className="flex items-center justify-between gap-2 text-neutral-600 dark:text-neutral-300">
                       <span>{isBn ? 'ট্রান্সফার (আগত − প্রদত্ত)' : 'Transfers (In − Out)'}</span>
                       <span className="font-mono font-medium tabular-nums">
@@ -1022,7 +1035,15 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
                     </div>
                   )}
                   <div className="flex items-center justify-between gap-2 border-t border-neutral-200 pt-1.5 font-semibold text-neutral-900 dark:border-neutral-700 dark:text-neutral-50">
-                    <span>{isBn ? 'বর্তমান একাউন্ট ব্যালেন্স' : 'Current Account Balance'}</span>
+                    <span>
+                      {isSpecificAccount
+                        ? isBn
+                          ? 'বর্তমান একাউন্ট ব্যালেন্স'
+                          : 'Current Account Balance'
+                        : isBn
+                          ? 'মোট বর্তমান ব্যালেন্স'
+                          : 'Total Current Balance'}
+                    </span>
                     <span
                       className={`font-mono text-xs font-bold tabular-nums ${
                         reconciledBalance >= 0

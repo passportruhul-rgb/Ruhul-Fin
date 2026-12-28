@@ -85,6 +85,8 @@ export function setHiddenCategoryIds(ids: string[]): void {
 }
 
 export interface SettingsHiddenSections {
+  overviewCustomize: boolean;
+  overviewAccounts: boolean;
   bankList: boolean;
   expenseCategories: boolean;
   incomeCategories: boolean;
@@ -93,6 +95,8 @@ export interface SettingsHiddenSections {
 const SETTINGS_HIDDEN_SECTIONS_KEY = 'ruhul_finance_settings_hidden_sections_v1';
 
 const DEFAULT_HIDDEN_SECTIONS: SettingsHiddenSections = {
+  overviewCustomize: false,
+  overviewAccounts: false,
   bankList: false,
   expenseCategories: false,
   incomeCategories: false,
@@ -104,6 +108,8 @@ export function getSettingsHiddenSections(): SettingsHiddenSections {
     if (!raw) return { ...DEFAULT_HIDDEN_SECTIONS };
     const parsed = JSON.parse(raw) as Partial<SettingsHiddenSections>;
     return {
+      overviewCustomize: Boolean(parsed.overviewCustomize),
+      overviewAccounts: Boolean(parsed.overviewAccounts),
       bankList: Boolean(parsed.bankList),
       expenseCategories: Boolean(parsed.expenseCategories),
       incomeCategories: Boolean(parsed.incomeCategories),
