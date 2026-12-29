@@ -191,7 +191,10 @@ function BdtPie3DChart({
   const dividerColor = isDark ? '#121D18' : '#ffffff';
 
   return (
-    <div className="flex flex-col items-center gap-5 sm:flex-row sm:items-center sm:justify-between">
+    <div
+      data-export-stack="true"
+      className="flex flex-col items-center gap-5 sm:flex-row sm:items-center sm:justify-between"
+    >
       <div className="w-full max-w-[320px] shrink-0">
         <svg viewBox="0 0 320 205" className="h-auto w-full" role="img" aria-label="BDT 3D Pie Chart">
           {/* Floor shadow */}
@@ -258,6 +261,7 @@ function BdtPie3DChart({
         {slices.map((s) => (
           <div
             key={s.key}
+            data-export-keep-together="true"
             className="flex items-center justify-between gap-3 rounded-xl border border-neutral-100 bg-neutral-50/70 px-3.5 py-2.5 dark:border-neutral-800 dark:bg-[#0D1612]"
           >
             <div className="flex min-w-0 items-center gap-2.5">
@@ -280,7 +284,10 @@ function BdtPie3DChart({
           </div>
         ))}
 
-        <div className="flex items-center justify-between gap-3 border-t border-neutral-200 px-3.5 pt-2.5 dark:border-neutral-800">
+        <div
+          data-export-keep-together="true"
+          className="flex items-center justify-between gap-3 border-t border-neutral-200 px-3.5 pt-2.5 dark:border-neutral-800"
+        >
           <span className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
             {language === 'bn' ? 'মোট BDT আউটফ্লো' : 'Total BDT Outflow'}
           </span>
@@ -803,6 +810,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           return (
           <div
             key={curr}
+            data-export-keep-together="true"
             className={
               isBdt
                 ? 'flex h-full flex-col justify-between rounded-2xl bg-[#163E54] p-4 text-white shadow-sm dark:bg-[#0F2C3C]'
@@ -913,7 +921,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       </div>
 
       {/* BDT 3D Pie Chart (মোট ব্যয়, মোট ঋণ পরিশোধ, মোট বিনিয়োগ) */}
-      <section ref={pieChartRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
+      <section
+        ref={pieChartRef}
+        data-export-keep-together="true"
+        className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]"
+      >
         <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
           <div>
             <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
@@ -1114,6 +1126,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
                 <div className="space-y-4">
                   <div
+                    data-export-chart="category-bars"
                     className="w-full"
                     style={{ height: `${Math.max(180, Math.min(340, items.length * 42))}px` }}
                   >
@@ -1165,6 +1178,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <button
                         key={item.id}
                         data-export-row="true"
+                        data-bar-name={item.name}
+                        data-bar-pct={String(item.pct)}
+                        data-bar-color={item.color}
+                        data-bar-count={String(item.count)}
                         type="button"
                         onClick={() =>
                           setDrilldownTarget({

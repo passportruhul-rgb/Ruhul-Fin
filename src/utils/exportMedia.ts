@@ -11,6 +11,21 @@ interface ExportOptions {
   title?: string;
 }
 
+interface BreakRect {
+  top: number;
+  bottom: number;
+  kind: 'block' | 'row' | 'heading';
+}
+
+interface CapturedExport {
+  dataUrl: string;
+  headerStripUrl: string;
+  headerStripHeightCss: number;
+  wrapperCssWidth: number;
+  totalCssHeight: number;
+  breakRects: BreakRect[];
+}
+
 export interface ExportResult {
   kind: 'image' | 'pdf';
   filename: string;
@@ -100,37 +115,6 @@ function nextFrame(): Promise<void> {
   });
 }
 
-function hexToRgb(hex: string): [number, number, number] {
-  const clean = hex.replace('#', '');
-  const num = parseInt(clean.length === 3 ? clean.replace(/(.)/g, '$1$1') : clean, 16);
-  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
-}
-
-function isNearSolidRow(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  y: number,
-  bgTargets: Array<[number, number, number]>
-): boolean {
-  const rowData = ctx.getImageData(0, y, width, 1).data;
-  const step = Math.max(1, Math.floor(width / 64));
-  let matched = 0;
-  let sampled = 0;
-  for (let x = 0; x < width; x += step) {
-    const idx = x * 4;
-    const r = rowData[idx];
-    const g = rowData[idx + 1];
-    const b = rowData[idx + 2];
-    sampled += 1;
-    const close = bgTargets.some(
-      ([tr, tg, tb]) =>
-        Math.abs(r - tr) <= 18 && Math.abs(g - tg) <= 18 && Math.abs(b - tb) <= 18
-    );
-    if (close) matched += 1;
-  }
-  return sampled > 0 && matched / sampled >= 0.96;
-}
-
 /**
  * Adds crisp cell borders, alternating zebra backgrounds, and a distinct
  * shaded amount cell on every exported row so name/note and amount stay
@@ -210,7 +194,7 @@ async function captureElementPng({
   element,
   isDark,
   title,
-}: Omit<ExportOptions, 'filename'>): Promise<string> {
+}: Omit<ExportOptions, 'filename'>): Promise<CapturedExport> {
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     try {
       await Promise.race([
@@ -230,9 +214,11 @@ async function captureElementPng({
   const borderColor = getBorderColor(isDark);
   const amountBg = getAmountCellBg(isDark);
 
-  // Measure only non-ignored live SVGs so indices match after stripping [data-export-ignore="true"]
+  // Measure only non-ignored live SVGs (excluding replaced category bar charts)
   const liveSvgs = Array.from(element.querySelectorAll('svg')).filter(
-    (svg) => !svg.closest('[data-export-ignore="true"]')
+    (svg) =>
+      !svg.closest('[data-export-ignore="true"]') &&
+      !svg.closest('[data-export-chart="category-bars"]')
   );
   const liveSvgSizes = liveSvgs.map((svg) => {
     const rect = svg.getBoundingClientRect();
@@ -242,9 +228,10 @@ async function captureElementPng({
     };
   });
 
-  // Mobile-first crisp width: 560px keeps text large on phones and keeps Name/Note close to Amount!
+  // Mobile-first crisp width: 560px keeps text large on phones and keeps Name/Note close to Amount
   const captureContentWidth = 560;
   const outerPad = 18;
+  const dateLabel = getFormatDateLabel();
 
   const wrapper = document.createElement('div');
   wrapper.setAttribute('aria-hidden', 'true');
@@ -265,7 +252,7 @@ async function captureElementPng({
     wrapper.classList.add('dark');
   }
 
-  // Clean compact statement header
+  // Clean compact statement header (Page 1)
   const header = document.createElement('div');
   header.style.display = 'flex';
   header.style.alignItems = 'flex-start';
@@ -280,7 +267,7 @@ async function captureElementPng({
   const brandWrap = document.createElement('div');
   brandWrap.style.display = 'flex';
   brandWrap.style.flexDirection = 'column';
-  brandWrap.style.gap = '2px';
+  brandWrap.style.gap = '3px';
   brandWrap.style.minWidth = '0';
   brandWrap.style.flex = '1';
 
@@ -297,7 +284,7 @@ async function captureElementPng({
     const sub = document.createElement('div');
     sub.style.fontSize = '13px';
     sub.style.fontWeight = '600';
-    sub.style.lineHeight = '1.35';
+    sub.style.lineHeight = '1.4';
     sub.style.color = textColor;
     sub.style.overflowWrap = 'break-word';
     sub.textContent = title.trim();
@@ -315,7 +302,7 @@ async function captureElementPng({
   dateStamp.style.border = `1px solid ${borderColor}`;
   dateStamp.style.backgroundColor = cardBg;
   dateStamp.style.color = mutedColor;
-  dateStamp.textContent = getFormatDateLabel();
+  dateStamp.textContent = dateLabel;
 
   header.appendChild(brandWrap);
   header.appendChild(dateStamp);
@@ -328,13 +315,111 @@ async function captureElementPng({
     node.remove();
   });
 
-  // Preserve chart SVG sizes cleanly within the 560px mobile-friendly canvas
+  // Replace Recharts horizontal category bar charts with razor-sharp, zero-overflow HTML bars
+  clone.querySelectorAll('[data-export-chart="category-bars"]').forEach((chartHost) => {
+    if (!(chartHost instanceof HTMLElement)) return;
+    const section = chartHost.closest('section') ?? chartHost.parentElement;
+    if (!section) return;
+    const barButtons = Array.from(section.querySelectorAll('[data-bar-name]')).filter(
+      (el): el is HTMLElement => el instanceof HTMLElement
+    );
+    if (barButtons.length === 0) {
+      chartHost.remove();
+      return;
+    }
+
+    const items = barButtons.map((btn) => ({
+      name: btn.dataset.barName || '',
+      pct: Math.max(0, Number(btn.dataset.barPct || 0)),
+      color: btn.dataset.barColor || '#059669',
+      count: btn.dataset.barCount || '',
+    }));
+    const maxPct = Math.max(1, ...items.map((i) => i.pct));
+
+    const cleanBars = document.createElement('div');
+    cleanBars.style.display = 'flex';
+    cleanBars.style.flexDirection = 'column';
+    cleanBars.style.gap = '6px';
+    cleanBars.style.width = '100%';
+    cleanBars.style.padding = '10px 12px';
+    cleanBars.style.marginBottom = '10px';
+    cleanBars.style.borderRadius = '10px';
+    cleanBars.style.border = `1px solid ${borderColor}`;
+    cleanBars.style.backgroundColor = isDark ? '#0D1612' : '#F8FAF9';
+    cleanBars.style.boxSizing = 'border-box';
+
+    items.forEach((item) => {
+      const barRow = document.createElement('div');
+      barRow.dataset.rfBarRow = '1';
+      barRow.style.display = 'flex';
+      barRow.style.alignItems = 'center';
+      barRow.style.gap = '8px';
+      barRow.style.width = '100%';
+      barRow.style.boxSizing = 'border-box';
+
+      const labelEl = document.createElement('div');
+      labelEl.textContent = item.name;
+      labelEl.style.width = '155px';
+      labelEl.style.flexShrink = '0';
+      labelEl.style.fontSize = '11px';
+      labelEl.style.fontWeight = '600';
+      labelEl.style.lineHeight = '1.35';
+      labelEl.style.color = textColor;
+      labelEl.style.overflowWrap = 'break-word';
+
+      const trackEl = document.createElement('div');
+      trackEl.style.flex = '1 1 auto';
+      trackEl.style.minWidth = '0';
+      trackEl.style.height = '14px';
+      trackEl.style.borderRadius = '4px';
+      trackEl.style.backgroundColor = isDark ? '#1A2B23' : '#E2ECE6';
+      trackEl.style.overflow = 'hidden';
+
+      const fillEl = document.createElement('div');
+      const pctWidth = Math.max(2, Math.min(100, (item.pct / maxPct) * 100));
+      fillEl.style.width = `${pctWidth}%`;
+      fillEl.style.height = '100%';
+      fillEl.style.borderRadius = '4px';
+      fillEl.style.backgroundColor = item.color;
+      trackEl.appendChild(fillEl);
+
+      const pctText =
+        item.pct > 0 && item.pct < 0.1
+          ? '<0.1%'
+          : item.pct > 0 && item.pct < 1
+            ? `${item.pct.toFixed(1)}%`
+            : `${Math.round(item.pct)}%`;
+
+      const valueEl = document.createElement('div');
+      valueEl.textContent = pctText;
+      valueEl.style.width = '42px';
+      valueEl.style.flexShrink = '0';
+      valueEl.style.textAlign = 'right';
+      valueEl.style.fontSize = '10.5px';
+      valueEl.style.fontWeight = '700';
+      valueEl.style.fontFamily = 'ui-monospace, SFMono-Regular, Menlo, monospace';
+      valueEl.style.color = mutedColor;
+
+      barRow.appendChild(labelEl);
+      barRow.appendChild(trackEl);
+      barRow.appendChild(valueEl);
+      cleanBars.appendChild(barRow);
+    });
+
+    chartHost.replaceWith(cleanBars);
+  });
+
+  // Preserve remaining chart/illustration SVG sizes cleanly with viewBox containment
   const clonedSvgs = Array.from(clone.querySelectorAll('svg'));
   clonedSvgs.forEach((svg, idx) => {
     const size = liveSvgSizes[idx];
     if (!size || size.width <= 0 || size.height <= 0) return;
     if (size.width >= 100 || size.height >= 100) {
-      const maxChartW = captureContentWidth - 40;
+      if (!svg.getAttribute('viewBox')) {
+        svg.setAttribute('viewBox', `0 0 ${size.width} ${size.height}`);
+      }
+      svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+      const maxChartW = captureContentWidth - 48;
       const scale = size.width > maxChartW ? maxChartW / size.width : 1;
       const drawW = Math.round(size.width * scale);
       const drawH = Math.round(size.height * scale);
@@ -342,22 +427,26 @@ async function captureElementPng({
       svg.setAttribute('width', String(drawW));
       svg.setAttribute('height', String(drawH));
       svg.style.width = `${drawW}px`;
-      svg.style.height = `${drawH}px`;
+      svg.style.height = 'auto';
       svg.style.maxWidth = '100%';
+      svg.style.maxHeight = `${drawH}px`;
       svg.style.display = 'block';
       svg.style.margin = '0 auto';
+      svg.style.overflow = 'hidden';
 
       const rechartsWrapper = svg.closest('.recharts-wrapper');
       if (rechartsWrapper instanceof HTMLElement) {
         rechartsWrapper.style.width = `${drawW}px`;
         rechartsWrapper.style.height = `${drawH}px`;
+        rechartsWrapper.style.maxWidth = '100%';
         rechartsWrapper.style.margin = '0 auto';
+        rechartsWrapper.style.overflow = 'hidden';
       }
       const responsiveContainer = svg.closest('.recharts-responsive-container');
       if (responsiveContainer instanceof HTMLElement) {
+        responsiveContainer.style.height = `${drawH}px`;
         responsiveContainer.style.minHeight = `${drawH}px`;
-        responsiveContainer.style.height = 'auto';
-        responsiveContainer.style.overflow = 'visible';
+        responsiveContainer.style.overflow = 'hidden';
         responsiveContainer.style.display = 'flex';
         responsiveContainer.style.alignItems = 'center';
         responsiveContainer.style.justifyContent = 'center';
@@ -365,7 +454,7 @@ async function captureElementPng({
     }
   });
 
-  // Reset root animation, overflow, max-height, and scrolling constraints (fixes modal clipping!)
+  // Reset root animation, overflow, max-height, and scrolling constraints (fixes modal clipping)
   clone.classList.remove('animate-rf-in');
   clone.style.animation = 'none';
   clone.style.transform = 'none';
@@ -397,14 +486,52 @@ async function captureElementPng({
   document.body.appendChild(wrapper);
 
   try {
-    // 1. Clean up general layout, scrolling, truncation, and typography
+    // 1. Clean up layout, stacking, headers, scrolling, truncation, and typography
     clone.querySelectorAll('*').forEach((node) => {
       if (!(node instanceof HTMLElement)) return;
+      if (node.closest('svg')) return;
+
       node.style.boxSizing = 'border-box';
       node.style.animation = 'none';
       node.style.transition = 'none';
 
       const cls = typeof node.className === 'string' ? node.className : '';
+
+      // Stack side-by-side desktop widgets (like Pie Chart + Legend) cleanly at full width
+      if (node.dataset.exportStack === 'true') {
+        node.style.display = 'flex';
+        node.style.flexDirection = 'column';
+        node.style.alignItems = 'center';
+        node.style.justifyContent = 'flex-start';
+        node.style.gap = '14px';
+        node.style.width = '100%';
+        Array.from(node.children).forEach((child) => {
+          if (child instanceof HTMLElement) {
+            child.style.width = '100%';
+            if (!child.querySelector('svg[viewBox="0 0 320 205"]')) {
+              child.style.maxWidth = '100%';
+            } else {
+              child.style.maxWidth = '290px';
+              child.style.margin = '0 auto';
+            }
+          }
+        });
+      }
+
+      // Expand single-child flex header rows (after action buttons were stripped) so titles stay wide
+      if (
+        cls.includes('flex') &&
+        cls.includes('justify-between') &&
+        !node.dataset.exportRow &&
+        node.dataset.rfBarRow !== '1' &&
+        node.children.length === 1 &&
+        node.firstElementChild instanceof HTMLElement
+      ) {
+        const onlyChild = node.firstElementChild;
+        onlyChild.style.width = '100%';
+        onlyChild.style.flex = '1 1 100%';
+        onlyChild.style.maxWidth = '100%';
+      }
 
       // Prevent nested scroll containers or max-heights from clipping content
       if (
@@ -413,7 +540,7 @@ async function captureElementPng({
         cls.includes('overflow-hidden') ||
         cls.includes('max-h-')
       ) {
-        if (!cls.includes('rounded-full')) {
+        if (!cls.includes('rounded-full') && !node.dataset.rfBarRow && !node.closest('.recharts-wrapper')) {
           node.style.overflow = 'visible';
           node.style.maxHeight = 'none';
         }
@@ -427,8 +554,14 @@ async function captureElementPng({
         node.style.overflowWrap = 'break-word';
       }
 
-      // Collapse wide desktop multi-column xl/lg card grids into mobile-readable single column
-      if (cls.includes('xl:grid-cols-12') || cls.includes('xl:grid-cols-2') || cls.includes('lg:grid-cols-2')) {
+      // Collapse wide desktop multi-column grids into mobile-readable single column
+      if (
+        cls.includes('xl:grid-cols-12') ||
+        cls.includes('xl:grid-cols-2') ||
+        cls.includes('lg:grid-cols-2') ||
+        cls.includes('md:grid-cols-2') ||
+        cls.includes('xl:grid-cols-3')
+      ) {
         node.style.display = 'grid';
         node.style.gridTemplateColumns = 'minmax(0, 1fr)';
         node.style.gap = '14px';
@@ -451,9 +584,12 @@ async function captureElementPng({
         node.style.gap = '0px';
       }
 
-      // Give Bengali/English headings and notes clean vertical line-height
+      // Give Bengali/English headings and notes crisp vertical line-height
       const tag = node.tagName.toLowerCase();
       if (tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4') {
+        if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
+          node.style.width = '100%';
+        }
         const computed = getComputedStyle(node);
         const currentFs = parseFloat(computed.fontSize || '13');
         const currentLh = parseFloat(computed.lineHeight || '0');
@@ -500,7 +636,93 @@ async function captureElementPng({
     const totalWidth = Math.ceil(wrapper.offsetWidth);
     const totalHeight = Math.ceil(wrapper.scrollHeight);
 
-    // Clamp pixelRatio safely so mobile Chrome / Android WebView / iOS Safari never overflow canvas memory!
+    // Measure exact DOM coordinates of keep-together blocks, rows, and headings for smart PDF breaks
+    const wrapperRect = wrapper.getBoundingClientRect();
+    const breakRects: BreakRect[] = [];
+    const seenEls = new Set<HTMLElement>();
+
+    const recordRect = (el: HTMLElement, kind: BreakRect['kind']) => {
+      if (seenEls.has(el)) return;
+      seenEls.add(el);
+      const rect = el.getBoundingClientRect();
+      if (rect.height < 6) return;
+      const top = Math.max(0, Math.floor(rect.top - wrapperRect.top));
+      const bottom = Math.min(totalHeight, Math.ceil(rect.bottom - wrapperRect.top));
+      if (bottom > top) {
+        breakRects.push({ top, bottom, kind });
+      }
+    };
+
+    clone.querySelectorAll('[data-export-keep-together="true"]').forEach((el) => {
+      if (el instanceof HTMLElement) recordRect(el, 'block');
+    });
+    clone.querySelectorAll('[data-export-row="true"], [data-rf-bar-row="1"]').forEach((el) => {
+      if (el instanceof HTMLElement) recordRect(el, 'row');
+    });
+    clone.querySelectorAll('h2, h3').forEach((el) => {
+      if (el instanceof HTMLElement) recordRect(el, 'heading');
+    });
+    // Also treat compact cards as keep-together blocks automatically
+    clone.querySelectorAll('section').forEach((el) => {
+      if (el instanceof HTMLElement) {
+        const h = el.getBoundingClientRect().height;
+        if (h > 40 && h <= 460) {
+          recordRect(el, 'block');
+        }
+      }
+    });
+
+    // Build a crisp Bengali-capable continuation header strip for PDF Pages 2..N
+    const headerStripHeightCss = 38;
+    const stripScale = 2;
+    const stripCanvas = document.createElement('canvas');
+    stripCanvas.width = totalWidth * stripScale;
+    stripCanvas.height = headerStripHeightCss * stripScale;
+    const sCtx = stripCanvas.getContext('2d');
+    if (sCtx) {
+      sCtx.scale(stripScale, stripScale);
+      sCtx.fillStyle = bg;
+      sCtx.fillRect(0, 0, totalWidth, headerStripHeightCss);
+
+      const fontFamily = getComputedStyle(wrapper).fontFamily || 'sans-serif';
+      sCtx.fillStyle = isDark ? '#34D399' : '#065F46';
+      sCtx.font = `700 12.5px ${fontFamily}`;
+      sCtx.textBaseline = 'middle';
+      const brandLabel = 'Ruhul Finance';
+      sCtx.fillText(brandLabel, outerPad, 17);
+
+      const brandW = sCtx.measureText(brandLabel).width;
+      const dateFont = `600 10px ${fontFamily}`;
+      sCtx.font = dateFont;
+      const dateW = sCtx.measureText(dateLabel).width;
+      sCtx.fillStyle = mutedColor;
+      sCtx.textAlign = 'right';
+      sCtx.fillText(dateLabel, totalWidth - outerPad, 17);
+
+      if (title && title.trim()) {
+        sCtx.textAlign = 'left';
+        sCtx.fillStyle = textColor;
+        sCtx.font = `600 11.5px ${fontFamily}`;
+        const maxSubW = Math.max(40, totalWidth - outerPad * 2 - brandW - dateW - 26);
+        let subText = `·  ${title.trim()}`;
+        while (subText.length > 5 && sCtx.measureText(subText).width > maxSubW) {
+          subText = `${subText.slice(0, -2)}…`;
+        }
+        sCtx.fillText(subText, outerPad + brandW + 8, 17);
+      }
+
+      sCtx.strokeStyle = isDark ? '#254236' : '#CBD8D1';
+      sCtx.lineWidth = 1;
+      sCtx.beginPath();
+      sCtx.moveTo(outerPad, headerStripHeightCss - 5);
+      sCtx.lineTo(totalWidth - outerPad, headerStripHeightCss - 5);
+      sCtx.stroke();
+    }
+    const headerStripUrl = stripCanvas.toDataURL('image/png');
+    stripCanvas.width = 0;
+    stripCanvas.height = 0;
+
+    // Clamp pixelRatio safely so mobile Chrome / Android WebView / iOS Safari never overflow canvas memory
     const desiredRatio = 2.5;
     const maxByHeight = 13500 / Math.max(1, totalHeight);
     const maxByArea = Math.sqrt(15_000_000 / Math.max(1, totalWidth * totalHeight));
@@ -528,26 +750,35 @@ async function captureElementPng({
       },
     };
 
+    let dataUrl: string;
     try {
-      return await toPng(wrapper, baseOptions);
+      dataUrl = await toPng(wrapper, baseOptions);
     } catch (firstErr) {
       console.warn('Export retry without embedded webfonts:', firstErr);
       try {
-        // Retry skipping remote font fetches (fixes CORS / offline Google Fonts errors!)
-        return await toPng(wrapper, {
+        dataUrl = await toPng(wrapper, {
           ...baseOptions,
           skipFonts: true,
           pixelRatio: Math.min(safeRatio, 1.5),
         });
       } catch (secondErr) {
         console.warn('Export final low-memory retry:', secondErr);
-        return await toPng(wrapper, {
+        dataUrl = await toPng(wrapper, {
           ...baseOptions,
           skipFonts: true,
           pixelRatio: 1,
         });
       }
     }
+
+    return {
+      dataUrl,
+      headerStripUrl,
+      headerStripHeightCss,
+      wrapperCssWidth: totalWidth,
+      totalCssHeight: totalHeight,
+      breakRects,
+    };
   } finally {
     wrapper.remove();
   }
@@ -670,7 +901,7 @@ export async function exportElementAsImage({
   isDark,
   title,
 }: ExportOptions): Promise<ExportResult> {
-  const dataUrl = await captureElementPng({ element, isDark, title });
+  const { dataUrl } = await captureElementPng({ element, isDark, title });
   const safeName = safeFullFilename(filename, 'png');
   const isNative = Capacitor.isNativePlatform();
 
@@ -705,7 +936,7 @@ export async function shareElementAsImage({
   isDark,
   title,
 }: ExportOptions): Promise<boolean> {
-  const dataUrl = await captureElementPng({ element, isDark, title });
+  const { dataUrl } = await captureElementPng({ element, isDark, title });
   const safeName = safeFullFilename(filename, 'png');
 
   if (Capacitor.isNativePlatform()) {
@@ -739,25 +970,88 @@ export async function shareElementAsImage({
 }
 
 /**
- * Builds a mobile-friendly Portrait A4 PDF with row-aware page slicing so text
- * stays large on phones and rows are never sliced through the middle of a line.
+ * Plans exact DOM-aware PDF page cuts in CSS pixels so whole cards stay intact
+ * and long lists always break strictly between rows (never slicing through text).
  */
-async function buildPdfFromDataUrl(dataUrl: string, isDark: boolean): Promise<JsPdfInstance> {
+function planPdfSlices(
+  totalCssHeight: number,
+  page1ContentCss: number,
+  contPageContentCss: number,
+  breakRects: BreakRect[]
+): Array<{ startCss: number; endCss: number }> {
+  const slices: Array<{ startCss: number; endCss: number }> = [];
+  const blocks = breakRects.filter((r) => r.kind === 'block');
+  const rows = breakRects.filter((r) => r.kind === 'row');
+  const headings = breakRects.filter((r) => r.kind === 'heading');
+
+  let cursorY = 0;
+  const maxPages = 40;
+
+  while (cursorY < totalCssHeight && slices.length < maxPages) {
+    const pageBudget = slices.length === 0 ? page1ContentCss : contPageContentCss;
+    const remaining = totalCssHeight - cursorY;
+    if (remaining <= pageBudget + 6) {
+      slices.push({ startCss: cursorY, endCss: totalCssHeight });
+      break;
+    }
+
+    const rawCut = cursorY + pageBudget;
+    let bestCut = rawCut;
+    const minAcceptable = cursorY + pageBudget * 0.25;
+
+    // 1. Keep whole cards together if they fit inside ~88% of a page
+    const straddlingBlocks = blocks
+      .filter((b) => b.top > minAcceptable && b.top < rawCut && b.bottom > rawCut && b.bottom - b.top <= contPageContentCss * 0.88)
+      .sort((a, b) => a.top - b.top);
+    if (straddlingBlocks.length > 0) {
+      bestCut = straddlingBlocks[0].top - 6;
+    }
+
+    // 2. Ensure no individual row is sliced in half
+    let straddlingRow = rows.find((r) => r.top > minAcceptable && r.top < bestCut && r.bottom > bestCut);
+    let safety = 0;
+    while (straddlingRow && safety < 5) {
+      bestCut = Math.max(minAcceptable, straddlingRow.top - 4);
+      straddlingRow = rows.find((r) => r.top > minAcceptable && r.top < bestCut && r.bottom > bestCut);
+      safety += 1;
+    }
+
+    // 3. Avoid leaving a heading orphaned right at the bottom of a page
+    const orphanHeading = headings.find((h) => h.top > minAcceptable && h.bottom <= bestCut && bestCut - h.top < 46);
+    if (orphanHeading && orphanHeading.top - 8 > minAcceptable) {
+      bestCut = orphanHeading.top - 8;
+    }
+
+    const finalCut = bestCut > cursorY + 40 ? bestCut : rawCut;
+    slices.push({ startCss: cursorY, endCss: Math.min(totalCssHeight, finalCut) });
+    cursorY = finalCut;
+  }
+
+  return slices;
+}
+
+/**
+ * Builds a mobile-friendly Portrait A4 PDF with DOM-aware page breaks,
+ * repeating Bengali-capable continuation headers, balanced margins, and page numbers.
+ */
+async function buildPdfFromCapture(
+  capture: CapturedExport,
+  isDark: boolean
+): Promise<JsPdfInstance> {
   const { jsPDF } = await import('jspdf');
   const img = new Image();
   await new Promise<void>((resolve, reject) => {
     img.onload = () => resolve();
     img.onerror = () => reject(new Error('Could not render image for PDF export.'));
-    img.src = dataUrl;
+    img.src = capture.dataUrl;
   });
 
   const imgWidthPx = img.naturalWidth || 1000;
   const imgHeightPx = img.naturalHeight || 1400;
   const pageBgHex = getBackgroundColor(isDark);
-  const cardBgHex = getCardBackgroundColor(isDark);
+  const borderHex = getBorderColor(isDark);
   const mutedHex = getMutedColor(isDark);
 
-  // Always Portrait A4 for clear mobile viewing (only landscape if ultra-wide)
   const isUltraWide = imgWidthPx > imgHeightPx * 1.9;
   const pdf = new jsPDF({
     orientation: isUltraWide ? 'landscape' : 'portrait',
@@ -768,86 +1062,80 @@ async function buildPdfFromDataUrl(dataUrl: string, isDark: boolean): Promise<Js
 
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
-  const marginX = 5;
-  const marginTop = 5;
-  const marginBottom = 10;
+  const marginX = 7;
+  const page1Top = 6;
+  const marginBottom = 11;
   const usableWidth = pageWidth - marginX * 2;
-  const usableHeight = pageHeight - marginTop - marginBottom;
+  const cssToMm = usableWidth / capture.wrapperCssWidth;
+  const headerStripMm = capture.headerStripHeightCss * cssToMm;
+  const contPageTop = 5 + headerStripMm + 3;
+
+  const page1ContentCss = (pageHeight - page1Top - marginBottom) / cssToMm;
+  const contPageContentCss = (pageHeight - contPageTop - marginBottom) / cssToMm;
 
   const paintPageBg = () => {
     pdf.setFillColor(pageBgHex);
     pdf.rect(0, 0, pageWidth, pageHeight, 'F');
   };
 
-  const scaledHeight = (imgHeightPx * usableWidth) / imgWidthPx;
+  const paintPageFooter = (pageNum: number, totalPages: number) => {
+    pdf.setDrawColor(borderHex);
+    pdf.setLineWidth(0.2);
+    pdf.line(marginX, pageHeight - 8, pageWidth - marginX, pageHeight - 8);
+    pdf.setFontSize(8);
+    pdf.setTextColor(mutedHex);
+    pdf.text(
+      `Ruhul Finance  ·  Page ${pageNum} / ${totalPages}`,
+      pageWidth / 2,
+      pageHeight - 3.8,
+      { align: 'center' }
+    );
+  };
 
-  if (scaledHeight <= usableHeight + 4) {
+  const totalContentMm = capture.totalCssHeight * cssToMm;
+  if (totalContentMm <= pageHeight - page1Top - marginBottom + 3) {
     paintPageBg();
-    const fitH = Math.min(scaledHeight, pageHeight - marginTop * 2);
+    const fitH = Math.min(totalContentMm, pageHeight - page1Top * 2);
     const fitW = (imgWidthPx * fitH) / imgHeightPx;
     const offsetX = marginX + (usableWidth - fitW) / 2;
-    pdf.addImage(dataUrl, 'PNG', offsetX, marginTop, fitW, fitH, undefined, 'FAST');
+    pdf.addImage(capture.dataUrl, 'PNG', offsetX, page1Top, fitW, fitH, undefined, 'FAST');
     return pdf;
   }
 
-  // Multi-page smart row-aware slicing
-  const pxPerMm = imgWidthPx / usableWidth;
-  const maxSlicePx = Math.floor(usableHeight * pxPerMm);
-  const scanCanvas = document.createElement('canvas');
-  scanCanvas.width = imgWidthPx;
-  scanCanvas.height = imgHeightPx;
-  const scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
-
-  const sliceRanges: Array<{ sy: number; sh: number }> = [];
-  if (scanCtx) {
-    scanCtx.fillStyle = pageBgHex;
-    scanCtx.fillRect(0, 0, imgWidthPx, imgHeightPx);
-    scanCtx.drawImage(img, 0, 0);
-
-    const bgTargets: Array<[number, number, number]> = [
-      hexToRgb(pageBgHex),
-      hexToRgb(cardBgHex),
-    ];
-
-    let cursorY = 0;
-    const maxPages = 40;
-    while (cursorY < imgHeightPx && sliceRanges.length < maxPages) {
-      const remaining = imgHeightPx - cursorY;
-      if (remaining <= maxSlicePx) {
-        sliceRanges.push({ sy: cursorY, sh: remaining });
-        break;
-      }
-
-      let cutY = cursorY + maxSlicePx;
-      const minCutY = cursorY + Math.floor(maxSlicePx * 0.72);
-      // Scan upward for a clean horizontal gap between rows
-      for (let y = cutY; y >= minCutY; y -= 2) {
-        if (isNearSolidRow(scanCtx, imgWidthPx, y, bgTargets)) {
-          cutY = y;
-          break;
-        }
-      }
-      sliceRanges.push({ sy: cursorY, sh: Math.max(100, cutY - cursorY) });
-      cursorY = cutY;
-    }
-  } else {
-    let cursorY = 0;
-    while (cursorY < imgHeightPx && sliceRanges.length < 40) {
-      const sh = Math.min(maxSlicePx, imgHeightPx - cursorY);
-      sliceRanges.push({ sy: cursorY, sh });
-      cursorY += sh;
-    }
-  }
-
+  const slices = planPdfSlices(
+    capture.totalCssHeight,
+    page1ContentCss,
+    contPageContentCss,
+    capture.breakRects
+  );
+  const pxPerCss = imgHeightPx / Math.max(1, capture.totalCssHeight);
   const sliceCanvas = document.createElement('canvas');
   const sliceCtx = sliceCanvas.getContext('2d');
-  const totalPages = sliceRanges.length;
+  const totalPages = slices.length;
 
   for (let i = 0; i < totalPages; i++) {
     if (i > 0) pdf.addPage();
     paintPageBg();
 
-    const { sy, sh } = sliceRanges[i];
+    let drawTopMm = page1Top;
+    if (i > 0 && capture.headerStripUrl) {
+      pdf.addImage(
+        capture.headerStripUrl,
+        'PNG',
+        marginX,
+        5,
+        usableWidth,
+        headerStripMm,
+        undefined,
+        'FAST'
+      );
+      drawTopMm = contPageTop;
+    }
+
+    const { startCss, endCss } = slices[i];
+    const sy = Math.max(0, Math.floor(startCss * pxPerCss));
+    const sh = Math.max(1, Math.min(imgHeightPx - sy, Math.ceil((endCss - startCss) * pxPerCss)));
+
     if (sliceCtx) {
       sliceCanvas.width = imgWidthPx;
       sliceCanvas.height = sh;
@@ -855,24 +1143,13 @@ async function buildPdfFromDataUrl(dataUrl: string, isDark: boolean): Promise<Js
       sliceCtx.fillRect(0, 0, imgWidthPx, sh);
       sliceCtx.drawImage(img, 0, sy, imgWidthPx, sh, 0, 0, imgWidthPx, sh);
       const sliceUrl = sliceCanvas.toDataURL('image/png');
-      const sliceHeightMm = sh / pxPerMm;
-      pdf.addImage(sliceUrl, 'PNG', marginX, marginTop, usableWidth, sliceHeightMm, undefined, 'FAST');
+      const sliceHeightMm = (sh / pxPerCss) * cssToMm;
+      pdf.addImage(sliceUrl, 'PNG', marginX, drawTopMm, usableWidth, sliceHeightMm, undefined, 'FAST');
     }
 
-    // Subtle page counter footer for multi-page mobile reading
-    pdf.setFontSize(8);
-    pdf.setTextColor(mutedHex);
-    pdf.text(
-      `Ruhul Finance  ·  Page ${i + 1} / ${totalPages}`,
-      pageWidth / 2,
-      pageHeight - 4,
-      { align: 'center' }
-    );
+    paintPageFooter(i + 1, totalPages);
   }
 
-  // Release temporary canvas memory immediately on mobile browsers/WebView
-  scanCanvas.width = 0;
-  scanCanvas.height = 0;
   sliceCanvas.width = 0;
   sliceCanvas.height = 0;
 
@@ -885,9 +1162,9 @@ export async function exportElementAsPdf({
   isDark,
   title,
 }: ExportOptions): Promise<ExportResult> {
-  const dataUrl = await captureElementPng({ element, isDark, title });
+  const capture = await captureElementPng({ element, isDark, title });
   const safeName = safeFullFilename(filename, 'pdf');
-  const pdf = await buildPdfFromDataUrl(dataUrl, isDark);
+  const pdf = await buildPdfFromCapture(capture, isDark);
   const blob = pdf.output('blob');
   const isNative = Capacitor.isNativePlatform();
 
@@ -898,7 +1175,7 @@ export async function exportElementAsPdf({
       kind: 'pdf',
       filename: safeName,
       location: saved.location,
-      previewDataUrl: dataUrl,
+      previewDataUrl: capture.dataUrl,
       nativeUri: saved.uri,
       isNative: true,
     };
@@ -909,7 +1186,7 @@ export async function exportElementAsPdf({
     kind: 'pdf',
     filename: safeName,
     location: 'Downloads',
-    previewDataUrl: dataUrl,
+    previewDataUrl: capture.dataUrl,
     blob,
     isNative: false,
   };
@@ -933,7 +1210,7 @@ export async function printElement({
     });
   }
 
-  const dataUrl = await captureElementPng({ element, isDark, title });
+  const { dataUrl } = await captureElementPng({ element, isDark, title });
   const iframe = document.createElement('iframe');
   iframe.setAttribute('aria-hidden', 'true');
   iframe.style.position = 'fixed';
