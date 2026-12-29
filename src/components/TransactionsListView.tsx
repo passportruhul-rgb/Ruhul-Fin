@@ -28,6 +28,14 @@ import {
 import { TransactionRow } from './TransactionRow';
 import { ExportMediaButtons } from './ExportMediaButtons';
 import { getActiveCurrencies } from '../utils/currencies';
+import {
+  CategoryMultiPicker,
+  SelectedCategoryChips,
+  SPECIAL_CAT_REMITTANCE,
+  SPECIAL_CAT_UNCATEGORIZED,
+  SPECIAL_CAT_VAT_FEE,
+  txMatchesSelectedCategories,
+} from './CategoryMultiPicker';
 
 interface TransactionsListViewProps {
   accounts: Account[];
@@ -66,6 +74,9 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
   const [subFilter, setSubFilter] = useState<TransactionSubFilter>(
     () => initialFilters?.subFilter ?? 'all'
   );
+  const [categoryIds, setCategoryIds] = useState<string[]>(
+    () => initialFilters?.categoryIds ?? []
+  );
   const [currencyFilter, setCurrencyFilter] = useState<'all' | Currency>(
     () => (initialFilters?.currencyFilter as 'all' | Currency) || 'all'
   );
@@ -89,6 +100,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
       search,
       typeFilter,
       subFilter,
+      categoryIds,
       currencyFilter,
       accountFilter,
       dateMode,
@@ -99,6 +111,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
     search,
     typeFilter,
     subFilter,
+    categoryIds,
     currencyFilter,
     accountFilter,
     dateMode,
@@ -116,6 +129,21 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
       setAccountFilter('all');
     }
   }, [accounts, accountFilter]);
+
+  // Safely prune removed categories while keeping special synthetic keys
+  useEffect(() => {
+    if (categories.length === 0 || categoryIds.length === 0) return;
+    const valid = new Set<string>([
+      SPECIAL_CAT_REMITTANCE,
+      SPECIAL_CAT_VAT_FEE,
+      SPECIAL_CAT_UNCATEGORIZED,
+      ...categories.map((c) => c.id),
+    ]);
+    const filteredIds = categoryIds.filter((id) => valid.has(id));
+    if (filteredIds.length !== categoryIds.length) {
+      setCategoryIds(filteredIds);
+    }
+  }, [categories, categoryIds]);
 
   const handleTypeFilterChange = (nextType: 'all' | TransactionType) => {
     setTypeFilter(nextType);
@@ -184,6 +212,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
     search.trim() !== '' ||
     typeFilter !== 'all' ||
     subFilter !== 'all' ||
+    categoryIds.length > 0 ||
     currencyFilter !== 'all' ||
     accountFilter !== 'all' ||
     dateMode !== 'all';
@@ -192,6 +221,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
     setSearch('');
     setTypeFilter('all');
     setSubFilter('all');
+    setCategoryIds([]);
     setCurrencyFilter('all');
     setAccountFilter('all');
     setDateMode('all');
@@ -229,6 +259,12 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
           accountFilter !== 'all' &&
           tx.accountId !== accountFilter &&
           tx.toAccountId !== accountFilter
+        ) {
+          return false;
+        }
+        if (
+          categoryIds.length > 0 &&
+          !txMatchesSelectedCategories(tx, categoryIds, categoryMap)
         ) {
           return false;
         }
@@ -327,6 +363,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
     datePrefix,
     typeFilter,
     subFilter,
+    categoryIds,
     currencyFilter,
     accountFilter,
     accounts,
@@ -447,6 +484,49 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
     const present = Object.keys(totals);
     return present.length > 0 ? present : activeCurrencies.slice(0, 2);
   }, [currencyFilter, totals, activeCurrencies]);
+
+  // Bank/account breakdown shown automatically when filtering by 1 or more categories
+  const accountBreakdownByCurrency = useMemo(() => {
+    if (categoryIds.length === 0) return {};
+    const out: Record<
+      string,
+      Array<{ accountId: string; name: string; count: number; totalIn: number; totalOut: number }>
+    > = {};
+    const mapByCurr = new Map<
+      string,
+      Map<string, { accountId: string; name: string; count: number; totalIn: number; totalOut: number }>
+    >();
+
+    for (const tx of filtered) {
+      if (tx.type === 'transfer' || tx.noAccountImpact) continue;
+      let currMap = mapByCurr.get(tx.currency);
+      if (!currMap) {
+        currMap = new Map();
+        mapByCurr.set(tx.currency, currMap);
+      }
+      const accName =
+        accounts.find((a) => a.id === tx.accountId)?.name ??
+        (language === 'bn' ? 'অজানা একাউন্ট' : 'Unknown Account');
+      const existing = currMap.get(tx.accountId) ?? {
+        accountId: tx.accountId,
+        name: accName,
+        count: 0,
+        totalIn: 0,
+        totalOut: 0,
+      };
+      existing.count += 1;
+      if (tx.type === 'income') existing.totalIn += tx.amount;
+      else if (tx.type === 'expense') existing.totalOut += tx.amount;
+      currMap.set(tx.accountId, existing);
+    }
+
+    for (const [curr, currMap] of mapByCurr.entries()) {
+      out[curr] = Array.from(currMap.values()).sort(
+        (a, b) => b.totalOut + b.totalIn - (a.totalOut + a.totalIn)
+      );
+    }
+    return out;
+  }, [categoryIds, filtered, accounts, language]);
 
   const handleExportCsv = () => {
     const startedAt = getDownloadTimestamp();
@@ -650,6 +730,17 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
             </optgroup>
           </select>
 
+          <CategoryMultiPicker
+            categories={categories}
+            selectedIds={categoryIds}
+            onChange={(next) => {
+              setCategoryIds(next);
+              setVisibleCount(60);
+            }}
+            language={language}
+            typeHint={typeFilter}
+          />
+
           {hasActiveFilters && (
             <button
               type="button"
@@ -661,6 +752,16 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
             </button>
           )}
         </div>
+
+        <SelectedCategoryChips
+          categories={categories}
+          selectedIds={categoryIds}
+          onChange={(next) => {
+            setCategoryIds(next);
+            setVisibleCount(60);
+          }}
+          language={language}
+        />
       </div>
 
       {/* Filtered independent summary bar with full inflow / outflow / transfer breakdown */}
@@ -708,6 +809,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
           const canShowReconciledBalance =
             typeFilter === 'all' &&
             subFilter === 'all' &&
+            categoryIds.length === 0 &&
             dateMode === 'all' &&
             search.trim() === '' &&
             (isSpecificAccount
@@ -1058,6 +1160,45 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* Per-bank breakdown when filtering by specific category(ies) */}
+              {categoryIds.length > 0 &&
+                (accountBreakdownByCurrency[curr]?.length ?? 0) > 0 && (
+                  <div className="mt-3 rounded-xl border border-neutral-200/80 bg-neutral-50/70 px-3 py-2.5 text-[11px] dark:border-neutral-800 dark:bg-[#0D1612]">
+                    <p className="mb-1.5 font-semibold text-neutral-700 dark:text-neutral-200">
+                      {isBn
+                        ? 'কোন কোন ব্যাংক/একাউন্ট থেকে হয়েছে:'
+                        : 'By Bank / Account:'}
+                    </p>
+                    <div className="space-y-1.5">
+                      {accountBreakdownByCurrency[curr].map((row) => (
+                        <div
+                          key={row.accountId}
+                          className="flex flex-wrap items-center justify-between gap-2"
+                        >
+                          <span className="min-w-0 truncate text-neutral-700 dark:text-neutral-300">
+                            {row.name}{' '}
+                            <span className="text-[10px] text-neutral-400">
+                              ({row.count} {isBn ? 'টি' : 'entries'})
+                            </span>
+                          </span>
+                          <div className="flex shrink-0 items-center gap-2 font-mono font-semibold tabular-nums">
+                            {row.totalIn > 0 && (
+                              <span className="text-emerald-700 dark:text-emerald-400">
+                                +{formatMoney(row.totalIn, curr, currencyDisplay)}
+                              </span>
+                            )}
+                            {row.totalOut > 0 && (
+                              <span className="text-rose-700 dark:text-rose-400">
+                                -{formatMoney(row.totalOut, curr, currencyDisplay)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
             </div>
           );
         })}

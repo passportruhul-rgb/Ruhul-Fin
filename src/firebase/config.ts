@@ -1,10 +1,14 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
+  disableNetwork,
   doc,
+  enableNetwork,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -15,18 +19,41 @@ function createDb(): Firestore {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
-        experimentalLongPollingOptions: {
-          timeoutSeconds: 15,
-        },
+        experimentalAutoDetectLongPolling: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
       },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalAutoDetectLongPolling: true,
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
   }
 }
 export const db = createDb();
+
+// Keep Firestore network paused while the browser itself reports offline
+if (typeof window !== 'undefined' && typeof navigator !== 'undefined') {
+  if (!navigator.onLine) {
+    void disableNetwork(db).catch(() => {});
+  }
+  window.addEventListener('offline', () => {
+    void disableNetwork(db).catch(() => {});
+  });
+  window.addEventListener('online', () => {
+    void enableNetwork(db).catch(() => {});
+  });
+}
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -67,6 +94,9 @@ export function isOfflineFirestoreError(error: unknown): boolean {
   return (
     lower.includes('client is offline') ||
     lower.includes('could not reach cloud firestore backend') ||
+    lower.includes("didn't respond within") ||
+    lower.includes('deadline-exceeded') ||
+    lower.includes('transport errored') ||
     lower.includes('unavailable') ||
     lower.includes('network-request-failed') ||
     lower.includes('failed to fetch')

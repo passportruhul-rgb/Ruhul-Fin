@@ -1,5 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Eye, EyeOff } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ChevronRight, ExternalLink, Eye, EyeOff, RotateCcw, X } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -22,16 +23,24 @@ import {
   computeAllAccountBalances,
   computeCurrencyBreakdown,
   CurrencyBreakdown,
+  formatDisplayDate,
   formatMoney,
   getCurrentMonthKey,
   getTodayIso,
-  isRemittanceCategoryName,
-  isRemittanceTx,
   isTxCountedAsExpense,
-  isVatFeeTx,
+  isTxCountedAsIncome,
 } from '../utils/finance';
 import { ExportMediaButtons } from './ExportMediaButtons';
+import { sanitizeFilenamePart } from '../utils/exportMedia';
 import { getActiveCurrencies, getCurrencyName } from '../utils/currencies';
+import { setTransactionsListFilters } from '../db/repository';
+import {
+  CategoryMultiPicker,
+  getCategoryDisplayName,
+  getTransactionCategoryKey,
+  SelectedCategoryChips,
+  txMatchesSelectedCategories,
+} from './CategoryMultiPicker';
 
 interface ReportsViewProps {
   accounts: Account[];
@@ -42,6 +51,7 @@ interface ReportsViewProps {
   language: Language;
   isDark: boolean;
   t: Translations;
+  onOpenInTransactions?: () => void;
   onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
 
@@ -292,13 +302,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   language,
   isDark,
   t,
+  onOpenInTransactions,
   onNotify,
 }) => {
+  const isBn = language === 'bn';
   const pageRef = useRef<HTMLDivElement | null>(null);
   const summaryRef = useRef<HTMLDivElement | null>(null);
   const pieChartRef = useRef<HTMLElement | null>(null);
   const categoryCardRefs = useRef<Record<string, HTMLElement | null>>({});
   const accountsRef = useRef<HTMLElement | null>(null);
+  const drilldownRef = useRef<HTMLDivElement | null>(null);
   const [periodMode, setPeriodMode] = useState<PeriodMode>('all');
   const [selectedDate, setSelectedDate] = useState(getTodayIso());
   const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthKey());
@@ -307,7 +320,28 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     readHiddenCategoryCurrencies()
   );
   const [accountFilter, setAccountFilter] = useState<string>('all');
-  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [selectedCategoryIds, setSelectedCategoryIds] = useState<string[]>([]);
+  const [catBreakdownType, setCatBreakdownType] = useState<'expense' | 'income'>('expense');
+  const [drilldownTarget, setDrilldownTarget] = useState<{
+    currency: Currency;
+    categoryId: string;
+    categoryName: string;
+    kind: 'expense' | 'income';
+  } | null>(null);
+
+  useEffect(() => {
+    if (!drilldownTarget) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrilldownTarget(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [drilldownTarget]);
 
   const toggleCategoryCurrency = (curr: Currency) => {
     setHiddenCategoryCurrencies((prev) => {
@@ -349,14 +383,29 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const periodFileSlug = periodMode === 'all' ? 'all-time' : periodPrefix;
 
+  const categoryMap = useMemo(
+    () => new Map(categories.map((c) => [c.id, c.name])),
+    [categories]
+  );
+
+  const accountNameById = useMemo(
+    () => new Map(accounts.map((a) => [a.id, a.name])),
+    [accounts]
+  );
+
   const filteredPeriodTxs = useMemo(() => {
     return transactions.filter((tx) => {
       if (periodPrefix && !tx.date.startsWith(periodPrefix)) return false;
       if (accountFilter !== 'all' && tx.accountId !== accountFilter) return false;
-      if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) return false;
+      if (
+        selectedCategoryIds.length > 0 &&
+        !txMatchesSelectedCategories(tx, selectedCategoryIds, categoryMap)
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [transactions, periodPrefix, accountFilter, categoryFilter]);
+  }, [transactions, periodPrefix, accountFilter, selectedCategoryIds, categoryMap]);
 
   const activeCurrencies = useMemo(
     () => getActiveCurrencies({ accounts, transactions, defaultCurrency }),
@@ -366,11 +415,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const balances = useMemo(
     () => computeAllAccountBalances(accounts, transactions),
     [accounts, transactions]
-  );
-
-  const categoryMap = useMemo(
-    () => new Map(categories.map((c) => [c.id, c.name])),
-    [categories]
   );
 
   const periodSummaries = useMemo(() => {
@@ -440,23 +484,33 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return { slices, total };
   }, [accounts, categories, filteredPeriodTxs, balances, categoryMap, language]);
 
+  const INCOME_COLORS = [
+    '#059669',
+    '#10b981',
+    '#0d9488',
+    '#0284c7',
+    '#16a34a',
+    '#0f766e',
+    '#15803d',
+    '#475569',
+  ];
+
   const categoryBreakdownsByCurrency = useMemo(() => {
-    const byCurr = new Map<string, Map<string, number>>();
+    const byCurr = new Map<string, Map<string, { value: number; count: number }>>();
     for (const tx of filteredPeriodTxs) {
-      if (!isTxCountedAsExpense(tx) || tx.amount <= 0) continue;
+      const matches =
+        catBreakdownType === 'expense'
+          ? isTxCountedAsExpense(tx)
+          : isTxCountedAsIncome(tx);
+      if (!matches || tx.amount <= 0) continue;
       let currTotals = byCurr.get(tx.currency);
       if (!currTotals) {
-        currTotals = new Map<string, number>();
+        currTotals = new Map<string, { value: number; count: number }>();
         byCurr.set(tx.currency, currTotals);
       }
-      const key = isRemittanceTx(tx, categoryMap)
-        ? '__remittance__'
-        : tx.categoryId
-          ? tx.categoryId
-          : isVatFeeTx(tx, categoryMap)
-            ? '__vat_fee__'
-            : 'uncategorized';
-      currTotals.set(key, (currTotals.get(key) ?? 0) + tx.amount);
+      const key = getTransactionCategoryKey(tx, categoryMap);
+      const prev = currTotals.get(key) ?? { value: 0, count: 0 };
+      currTotals.set(key, { value: prev.value + tx.amount, count: prev.count + 1 });
     }
 
     const orderedCurrs = Array.from(
@@ -466,22 +520,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       ])
     );
 
+    const palette = catBreakdownType === 'expense' ? CATEGORY_COLORS : INCOME_COLORS;
+
     return orderedCurrs.map((curr) => {
       const totals = byCurr.get(curr)!;
       const entries = Array.from(totals.entries())
-        .map(([catId, value]) => ({
+        .map(([catId, info]) => ({
           id: catId,
-          name:
-            catId === '__remittance__'
-              ? language === 'bn'
-                ? 'রেমিট্যান্স'
-                : 'Remittance'
-              : catId === '__vat_fee__'
-                ? language === 'bn'
-                  ? 'ভ্যাট / ট্যাক্স ও ফি'
-                  : 'VAT / Transfer Fee'
-                : categories.find((c) => c.id === catId)?.name ?? 'Other',
-          value,
+          name: getCategoryDisplayName(catId, categories, language),
+          value: info.value,
+          count: info.count,
         }))
         .sort((a, b) => b.value - a.value);
       const total = entries.reduce((sum, e) => sum + e.value, 0);
@@ -491,11 +539,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         items: entries.map((e, idx) => ({
           ...e,
           pct: total > 0 ? (e.value / total) * 100 : 0,
-          color: CATEGORY_COLORS[idx % CATEGORY_COLORS.length],
+          color: palette[idx % palette.length],
         })),
       };
     });
-  }, [filteredPeriodTxs, activeCurrencies, categories, categoryMap, language]);
+  }, [filteredPeriodTxs, activeCurrencies, categories, categoryMap, language, catBreakdownType]);
 
   const visibleCategoryBreakdowns = useMemo(
     () =>
@@ -504,6 +552,67 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       ),
     [categoryBreakdownsByCurrency, hiddenCategoryCurrencies]
   );
+
+  // Drill-down details (transactions + per-bank breakdown) for clicked category
+  const drilldownDetails = useMemo(() => {
+    if (!drilldownTarget) return null;
+    const txs = filteredPeriodTxs
+      .filter((tx) => {
+        if (tx.currency !== drilldownTarget.currency) return false;
+        const matchesKind =
+          drilldownTarget.kind === 'expense'
+            ? isTxCountedAsExpense(tx)
+            : isTxCountedAsIncome(tx);
+        if (!matchesKind) return false;
+        const key = getTransactionCategoryKey(tx, categoryMap);
+        return key === drilldownTarget.categoryId;
+      })
+      .sort((a, b) =>
+        a.date === b.date
+          ? b.createdAt.localeCompare(a.createdAt)
+          : b.date.localeCompare(a.date)
+      );
+
+    const total = txs.reduce((sum, tx) => sum + tx.amount, 0);
+    const bankMap = new Map<string, { accountId: string; name: string; count: number; amount: number }>();
+    for (const tx of txs) {
+      const name = accountNameById.get(tx.accountId) ?? (isBn ? 'অজানা একাউন্ট' : 'Unknown');
+      const prev = bankMap.get(tx.accountId) ?? {
+        accountId: tx.accountId,
+        name,
+        count: 0,
+        amount: 0,
+      };
+      prev.count += 1;
+      prev.amount += tx.amount;
+      bankMap.set(tx.accountId, prev);
+    }
+    const byBank = Array.from(bankMap.values()).sort((a, b) => b.amount - a.amount);
+    return { txs, total, byBank };
+  }, [drilldownTarget, filteredPeriodTxs, categoryMap, accountNameById, isBn]);
+
+  // Helper to jump from Reports straight to Transactions list filtered to the same category(ies)
+  const openCategoryInList = (ids: string[], curr?: Currency, kind?: 'expense' | 'income') => {
+    setTransactionsListFilters({
+      search: '',
+      typeFilter: kind ?? 'all',
+      subFilter: 'all',
+      categoryIds: ids,
+      currencyFilter: curr ?? 'all',
+      accountFilter,
+      dateMode:
+        periodMode === 'yearly'
+          ? 'year'
+          : periodMode === 'monthly' || periodMode === 'daily'
+            ? 'month'
+            : 'all',
+      selectedMonth:
+        periodMode === 'daily' ? selectedDate.slice(0, 7) : selectedMonth,
+      selectedYear,
+    });
+    setDrilldownTarget(null);
+    onOpenInTransactions?.();
+  };
 
   const years = useMemo(() => {
     const current = new Date().getFullYear();
@@ -540,81 +649,116 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       </div>
 
       {/* Filters toolbar */}
-      <div data-export-ignore="true" className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#121D18]">
-        <div className="flex flex-wrap items-center gap-1 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800/80">
-          {(['all', 'daily', 'monthly', 'yearly'] as const).map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              onClick={() => setPeriodMode(mode)}
-              className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                periodMode === mode
-                  ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
-                  : 'text-neutral-600 dark:text-neutral-300'
-              }`}
-            >
-              {mode === 'all' ? (language === 'bn' ? 'সব সময়' : 'All Time') : t.reports[mode]}
-            </button>
-          ))}
-        </div>
+      <div data-export-ignore="true" className="space-y-2.5 rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#121D18]">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-1 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800/80">
+            {(['all', 'daily', 'monthly', 'yearly'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setPeriodMode(mode)}
+                className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  periodMode === mode
+                    ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
+                    : 'text-neutral-600 dark:text-neutral-300'
+                }`}
+              >
+                {mode === 'all' ? (language === 'bn' ? 'সব সময়' : 'All Time') : t.reports[mode]}
+              </button>
+            ))}
+          </div>
 
-        {periodMode === 'daily' && (
-          <input
-            type="date"
-            value={selectedDate}
-            onChange={(e) => setSelectedDate(e.target.value)}
-            className={`${selectClass} font-mono`}
-          />
-        )}
-        {periodMode === 'monthly' && (
-          <input
-            type="month"
-            value={selectedMonth}
-            onChange={(e) => setSelectedMonth(e.target.value)}
-            className={`${selectClass} font-mono`}
-          />
-        )}
-        {periodMode === 'yearly' && (
+          {periodMode === 'daily' && (
+            <input
+              type="date"
+              value={selectedDate}
+              onChange={(e) => setSelectedDate(e.target.value)}
+              className={`${selectClass} font-mono`}
+            />
+          )}
+          {periodMode === 'monthly' && (
+            <input
+              type="month"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className={`${selectClass} font-mono`}
+            />
+          )}
+          {periodMode === 'yearly' && (
+            <select
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(e.target.value)}
+              className={`${selectClass} font-mono`}
+            >
+              {years.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          )}
+
           <select
-            value={selectedYear}
-            onChange={(e) => setSelectedYear(e.target.value)}
-            className={`${selectClass} font-mono`}
+            value={accountFilter}
+            onChange={(e) => setAccountFilter(e.target.value)}
+            className={selectClass}
           >
-            {years.map((y) => (
-              <option key={y} value={y}>
-                {y}
+            <option value="all">{t.transactions.allAccounts}</option>
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name} ({a.currency})
               </option>
             ))}
           </select>
+
+          <CategoryMultiPicker
+            categories={categories}
+            selectedIds={selectedCategoryIds}
+            onChange={setSelectedCategoryIds}
+            language={language}
+            typeHint={catBreakdownType}
+          />
+
+          {(accountFilter !== 'all' || selectedCategoryIds.length > 0 || periodMode !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setPeriodMode('all');
+                setAccountFilter('all');
+                setSelectedCategoryIds([]);
+              }}
+              className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-neutral-200 bg-neutral-50 px-3 text-xs font-semibold text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>{isBn ? 'রিসেট' : 'Reset'}</span>
+            </button>
+          )}
+        </div>
+
+        <SelectedCategoryChips
+          categories={categories}
+          selectedIds={selectedCategoryIds}
+          onChange={setSelectedCategoryIds}
+          language={language}
+        />
+
+        {selectedCategoryIds.length > 0 && onOpenInTransactions && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200/70 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-900/70 dark:bg-emerald-950/35 dark:text-emerald-200">
+            <span>
+              {isBn
+                ? `বাছাইকৃত ${selectedCategoryIds.length} টি ক্যাটাগরির হিসাব দেখানো হচ্ছে।`
+                : `Showing report for ${selectedCategoryIds.length} selected category(ies).`}
+            </span>
+            <button
+              type="button"
+              onClick={() => openCategoryInList(selectedCategoryIds)}
+              className="inline-flex items-center gap-1 font-semibold text-emerald-800 hover:underline dark:text-emerald-300"
+            >
+              <span>{isBn ? 'সব লেনদেন তালিকায় দেখুন' : 'View in History'}</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </button>
+          </div>
         )}
-
-        <select
-          value={accountFilter}
-          onChange={(e) => setAccountFilter(e.target.value)}
-          className={selectClass}
-        >
-          <option value="all">{t.transactions.allAccounts}</option>
-          {accounts.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.name} ({a.currency})
-            </option>
-          ))}
-        </select>
-
-        <select
-          value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
-          className={selectClass}
-        >
-          <option value="all">All Categories</option>
-          {categories
-            .filter((c) => !isRemittanceCategoryName(c.name))
-            .map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.type})
-              </option>
-            ))}
-        </select>
       </div>
 
       {/* Separated SAR and BDT Period Summary Cards */}
@@ -812,49 +956,81 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           data-export-ignore="true"
           className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-neutral-200 bg-white px-4 py-3 dark:border-neutral-800 dark:bg-[#121D18]"
         >
-          <div className="min-w-0">
+          <div className="min-w-0 space-y-0.5">
             <h3 className="text-sm font-semibold text-neutral-900 dark:text-neutral-50">
-              {t.reports.categoryExpenses}
+              {catBreakdownType === 'expense'
+                ? t.reports.categoryExpenses
+                : isBn
+                  ? 'ক্যাটাগরি অনুযায়ী আয়'
+                  : 'Category-wise Income'}
             </h3>
             <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-              {language === 'bn'
-                ? 'চোখের আইকনে ক্লিক করে যেকোনো কারেন্সি হাইড বা আন-হাইড করুন — পরিবর্তন স্থায়ীভাবে সেভ থাকবে।'
-                : 'Tap the eye icon to hide or unhide any currency — your preference stays saved.'}
+              {isBn
+                ? 'যেকোনো ক্যাটাগরিতে চাপ দিলে কোন ব্যাংক থেকে ও কী কারণে হয়েছে তা বিস্তারিত দেখাবে।'
+                : 'Tap any category row or bar to see per-bank breakdown and all entries.'}
             </p>
           </div>
 
-          {categoryBreakdownsByCurrency.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {categoryBreakdownsByCurrency.map(({ currency: curr }) => {
-                const isHidden = hiddenCategoryCurrencies.includes(curr);
-                return (
-                  <button
-                    key={curr}
-                    type="button"
-                    onClick={() => toggleCategoryCurrency(curr)}
-                    aria-pressed={!isHidden}
-                    title={
-                      isHidden
-                        ? language === 'bn'
-                          ? `${curr} আন-হাইড করুন`
-                          : `Unhide ${curr}`
-                        : language === 'bn'
-                          ? `${curr} হাইড করুন`
-                          : `Hide ${curr}`
-                    }
-                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                      isHidden
-                        ? 'border-neutral-200 bg-neutral-100 text-neutral-500 hover:bg-neutral-200/70 dark:border-neutral-700 dark:bg-neutral-800/70 dark:text-neutral-400'
-                        : 'border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-800 dark:border-emerald-600 dark:bg-emerald-600'
-                    }`}
-                  >
-                    {isHidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    <span className={isHidden ? 'line-through' : ''}>{curr}</span>
-                  </button>
-                );
-              })}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Expense / Income Category Toggle */}
+            <div className="flex items-center gap-1 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800/80">
+              <button
+                type="button"
+                onClick={() => setCatBreakdownType('expense')}
+                className={`min-h-[32px] rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  catBreakdownType === 'expense'
+                    ? 'bg-rose-600 text-white shadow-xs'
+                    : 'text-neutral-600 dark:text-neutral-300'
+                }`}
+              >
+                {isBn ? 'ব্যয়' : 'Expense'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCatBreakdownType('income')}
+                className={`min-h-[32px] rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  catBreakdownType === 'income'
+                    ? 'bg-emerald-700 text-white shadow-xs dark:bg-emerald-600'
+                    : 'text-neutral-600 dark:text-neutral-300'
+                }`}
+              >
+                {isBn ? 'আয়' : 'Income'}
+              </button>
             </div>
-          )}
+
+            {categoryBreakdownsByCurrency.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {categoryBreakdownsByCurrency.map(({ currency: curr }) => {
+                  const isHidden = hiddenCategoryCurrencies.includes(curr);
+                  return (
+                    <button
+                      key={curr}
+                      type="button"
+                      onClick={() => toggleCategoryCurrency(curr)}
+                      aria-pressed={!isHidden}
+                      title={
+                        isHidden
+                          ? isBn
+                            ? `${curr} আন-হাইড করুন`
+                            : `Unhide ${curr}`
+                          : isBn
+                            ? `${curr} হাইড করুন`
+                            : `Hide ${curr}`
+                      }
+                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        isHidden
+                          ? 'border-neutral-200 bg-neutral-100 text-neutral-500 hover:bg-neutral-200/70 dark:border-neutral-700 dark:bg-neutral-800/70 dark:text-neutral-400'
+                          : 'border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-800 dark:border-emerald-600 dark:bg-emerald-600'
+                      }`}
+                    >
+                      {isHidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      <span className={isHidden ? 'line-through' : ''}>{curr}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
         {categoryBreakdownsByCurrency.length === 0 ? (
@@ -884,17 +1060,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
                     <h3 className="truncate text-base font-semibold text-neutral-900 dark:text-neutral-50">
-                      {t.reports.categoryExpenses} ({curr})
+                      {catBreakdownType === 'expense'
+                        ? t.reports.categoryExpenses
+                        : isBn
+                          ? 'ক্যাটাগরি অনুযায়ী আয়'
+                          : 'Category-wise Income'}{' '}
+                      ({curr})
                     </h3>
                     <button
                       data-export-ignore="true"
                       type="button"
                       onClick={() => toggleCategoryCurrency(curr)}
                       aria-label={
-                        language === 'bn' ? `${curr} হাইড করুন` : `Hide ${curr}`
+                        isBn ? `${curr} হাইড করুন` : `Hide ${curr}`
                       }
                       title={
-                        language === 'bn' ? `${curr} হাইড করুন` : `Hide ${curr}`
+                        isBn ? `${curr} হাইড করুন` : `Hide ${curr}`
                       }
                       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
                     >
@@ -903,10 +1084,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </div>
                   <ExportMediaButtons
                     getTargetElement={() => categoryCardRefs.current[curr] ?? null}
-                    filenameBase={`ruhul-finance-categories-${curr}-${periodFileSlug}`}
-                    title={`${t.reports.categoryExpenses} (${curr})`}
+                    filenameBase={`ruhul-finance-${catBreakdownType}-categories-${curr}-${periodFileSlug}`}
+                    title={`${
+                      catBreakdownType === 'expense'
+                        ? t.reports.categoryExpenses
+                        : isBn
+                          ? 'ক্যাটাগরি অনুযায়ী আয়'
+                          : 'Category-wise Income'
+                    } (${curr})`}
                     isDark={isDark}
-                    isBengali={language === 'bn'}
+                    isBengali={isBn}
                     compact
                     onNotify={onNotify}
                   />
@@ -936,7 +1123,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                           formatter={(value) => formatMoney(Number(value), curr, currencyDisplay)}
                           contentStyle={{ borderRadius: '12px', fontSize: '12px' }}
                         />
-                        <Bar dataKey="value" radius={[0, 6, 6, 0]} maxBarSize={22}>
+                        <Bar
+                          dataKey="value"
+                          radius={[0, 6, 6, 0]}
+                          maxBarSize={22}
+                          className="cursor-pointer"
+                          onClick={(data) => {
+                            const clicked = data?.payload as { id: string; name: string } | undefined;
+                            if (!clicked) return;
+                            setDrilldownTarget({
+                              currency: curr,
+                              categoryId: clicked.id,
+                              categoryName: clicked.name,
+                              kind: catBreakdownType,
+                            });
+                          }}
+                        >
                           {items.map((entry) => (
                             <Cell key={entry.id} fill={entry.color} />
                           ))}
@@ -947,21 +1149,49 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
                   <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
                     {items.map((item) => (
-                      <div key={item.id} className="flex items-start justify-between gap-3 py-2.5 text-sm">
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() =>
+                          setDrilldownTarget({
+                            currency: curr,
+                            categoryId: item.id,
+                            categoryName: item.name,
+                            kind: catBreakdownType,
+                          })
+                        }
+                        className="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-2.5 text-left text-sm transition-colors hover:bg-neutral-50 dark:hover:bg-neutral-800/50"
+                      >
                         <span className="min-w-0 flex-1 break-words leading-snug text-neutral-700 dark:text-neutral-300">
-                          {item.name} ·{' '}
+                          <span className="font-medium text-neutral-900 dark:text-neutral-100">
+                            {item.name}
+                          </span>{' '}
+                          ·{' '}
                           <span className="whitespace-nowrap text-xs text-neutral-400">
                             {item.pct > 0 && item.pct < 0.1
                               ? '<0.1%'
                               : item.pct < 1 && item.pct > 0
                                 ? `${item.pct.toFixed(1)}%`
                                 : `${Math.round(item.pct)}%`}
+                          </span>{' '}
+                          <span className="whitespace-nowrap text-[11px] text-neutral-400">
+                            ({item.count} {isBn ? 'টি' : 'entries'})
                           </span>
                         </span>
-                        <span className="shrink-0 whitespace-nowrap font-mono text-sm font-semibold leading-snug tabular-nums text-neutral-900 dark:text-neutral-100">
-                          {formatMoney(item.value, curr, currencyDisplay)}
+                        <span className="flex shrink-0 items-center gap-1">
+                          <span
+                            className={`whitespace-nowrap font-mono text-sm font-semibold leading-snug tabular-nums ${
+                              catBreakdownType === 'income'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-neutral-900 dark:text-neutral-100'
+                            }`}
+                          >
+                            {catBreakdownType === 'income' ? '+' : ''}
+                            {formatMoney(item.value, curr, currencyDisplay)}
+                          </span>
+                          <ChevronRight className="h-4 w-4 text-neutral-400" />
                         </span>
-                      </div>
+                      </button>
                     ))}
                   </div>
                 </div>
@@ -1018,6 +1248,228 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Category Drill-Down Modal (portaled to body for reliable viewport centering) */}
+      {drilldownTarget &&
+        drilldownDetails &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-export-ignore="true"
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-black/55 p-3 sm:p-4"
+            onClick={() => setDrilldownTarget(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="cat-drilldown-title"
+              className="flex max-h-[88dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-xl dark:border-neutral-800 dark:bg-[#121D18]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Modal Header */}
+              <div className="flex items-start justify-between gap-3 border-b border-neutral-100 px-5 py-4 dark:border-neutral-800">
+                <div className="min-w-0">
+                  <p
+                    className={`text-[11px] font-bold uppercase tracking-wide ${
+                      drilldownTarget.kind === 'income'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-700 dark:text-rose-400'
+                    }`}
+                  >
+                    {drilldownTarget.kind === 'income'
+                      ? isBn
+                        ? 'আয়ের ক্যাটাগরি বিস্তারিত'
+                        : 'Income Category Details'
+                      : isBn
+                        ? 'ব্যয়ের ক্যাটাগরি বিস্তারিত'
+                        : 'Expense Category Details'}
+                  </p>
+                  <h2
+                    id="cat-drilldown-title"
+                    className="mt-0.5 break-words text-lg font-bold text-neutral-900 dark:text-neutral-50"
+                  >
+                    {drilldownTarget.categoryName} · {drilldownTarget.currency}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+                    {periodDisplayLabel} · {drilldownDetails.txs.length}{' '}
+                    {isBn ? 'টি লেনদেন' : 'entries'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDrilldownTarget(null)}
+                  aria-label={isBn ? 'বন্ধ করুন' : 'Close'}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Scrollable Exportable Content */}
+              <div className="flex-1 overflow-y-auto px-5 py-4">
+                <div ref={drilldownRef} className="space-y-4">
+                  {/* Total card */}
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 ${
+                      drilldownTarget.kind === 'income'
+                        ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/70 dark:bg-emerald-950/35'
+                        : 'border-rose-200 bg-rose-50/70 dark:border-rose-900/70 dark:bg-rose-950/35'
+                    }`}
+                  >
+                    <div>
+                      <p className="text-xs font-semibold text-neutral-600 dark:text-neutral-300">
+                        {isBn ? 'সর্বমোট' : 'Total'} ({drilldownTarget.categoryName})
+                      </p>
+                      <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                        {periodDisplayLabel} · {drilldownTarget.currency}
+                      </p>
+                    </div>
+                    <p
+                      className={`font-mono text-xl font-bold tabular-nums ${
+                        drilldownTarget.kind === 'income'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-rose-700 dark:text-rose-400'
+                      }`}
+                    >
+                      {drilldownTarget.kind === 'income' ? '+' : '-'}
+                      {formatMoney(
+                        drilldownDetails.total,
+                        drilldownTarget.currency,
+                        currencyDisplay
+                      )}
+                    </p>
+                  </div>
+
+                  {/* Per-bank breakdown */}
+                  {drilldownDetails.byBank.length > 0 && (
+                    <div className="rounded-xl border border-neutral-200 bg-neutral-50/70 p-3.5 dark:border-neutral-800 dark:bg-[#0D1612]">
+                      <p className="mb-2 text-xs font-semibold text-neutral-800 dark:text-neutral-100">
+                        {isBn
+                          ? 'কোন কোন ব্যাংক / একাউন্ট থেকে হয়েছে:'
+                          : 'Breakdown by Bank / Account:'}
+                      </p>
+                      <div className="space-y-1.5">
+                        {drilldownDetails.byBank.map((bank) => (
+                          <div
+                            key={bank.accountId}
+                            className="flex items-center justify-between gap-2 text-xs"
+                          >
+                            <span className="min-w-0 truncate font-medium text-neutral-700 dark:text-neutral-200">
+                              {bank.name}{' '}
+                              <span className="text-[10px] font-normal text-neutral-400">
+                                ({bank.count} {isBn ? 'টি' : 'entries'})
+                              </span>
+                            </span>
+                            <span
+                              className={`shrink-0 font-mono font-semibold tabular-nums ${
+                                drilldownTarget.kind === 'income'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-rose-700 dark:text-rose-400'
+                              }`}
+                            >
+                              {drilldownTarget.kind === 'income' ? '+' : '-'}
+                              {formatMoney(
+                                bank.amount,
+                                drilldownTarget.currency,
+                                currencyDisplay
+                              )}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Transaction rows */}
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-semibold text-neutral-700 dark:text-neutral-200">
+                      {isBn
+                        ? `সকল লেনদেনের বিস্তারিত (${drilldownDetails.txs.length} টি)`
+                        : `All Entries (${drilldownDetails.txs.length})`}
+                    </p>
+                    {drilldownDetails.txs.length === 0 ? (
+                      <p className="py-6 text-center text-xs text-neutral-500 dark:text-neutral-400">
+                        {isBn ? 'কোনো লেনদেন পাওয়া যায়নি।' : 'No entries found.'}
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 px-3.5 dark:divide-neutral-800 dark:border-neutral-800">
+                        {drilldownDetails.txs.map((tx) => {
+                          const accName =
+                            accountNameById.get(tx.accountId) ??
+                            (isBn ? 'অজানা একাউন্ট' : 'Unknown');
+                          return (
+                            <div
+                              key={tx.id}
+                              className="flex items-start justify-between gap-3 py-2.5 text-xs"
+                            >
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <p className="break-words font-semibold text-neutral-900 dark:text-neutral-100">
+                                  {tx.description}
+                                </p>
+                                <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                                  {accName} · {formatDisplayDate(tx.date)}
+                                </p>
+                                {tx.notes && (
+                                  <p className="break-words text-[11px] text-neutral-500 dark:text-neutral-400">
+                                    {tx.notes}
+                                  </p>
+                                )}
+                              </div>
+                              <span
+                                className={`shrink-0 whitespace-nowrap font-mono text-sm font-semibold tabular-nums ${
+                                  drilldownTarget.kind === 'income'
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-rose-700 dark:text-rose-400'
+                                }`}
+                              >
+                                {drilldownTarget.kind === 'income' ? '+' : '-'}
+                                {formatMoney(
+                                  tx.amount,
+                                  tx.currency,
+                                  currencyDisplay
+                                )}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Modal Footer with Export & Open in List */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 px-5 py-3 dark:border-neutral-800">
+                <ExportMediaButtons
+                  targetRef={drilldownRef}
+                  filenameBase={`ruhul-finance-cat-${sanitizeFilenamePart(drilldownTarget.categoryName)}-${drilldownTarget.currency}-${periodFileSlug}`}
+                  title={`${drilldownTarget.categoryName} (${drilldownTarget.currency}) · ${periodDisplayLabel}`}
+                  isDark={isDark}
+                  isBengali={isBn}
+                  compact
+                  onNotify={onNotify}
+                />
+                {onOpenInTransactions && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openCategoryInList(
+                        [drilldownTarget.categoryId],
+                        drilldownTarget.currency,
+                        drilldownTarget.kind
+                      )
+                    }
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
+                  >
+                    <span>{isBn ? 'তালিকায় খুলুন' : 'Open in History'}</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

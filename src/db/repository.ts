@@ -224,6 +224,7 @@ export interface TransactionsListFilterState {
   search: string;
   typeFilter: 'all' | 'income' | 'expense' | 'transfer';
   subFilter?: TransactionSubFilter;
+  categoryIds?: string[];
   currencyFilter: string;
   accountFilter: string;
   dateMode: 'all' | 'month' | 'year';
@@ -244,6 +245,11 @@ export function getTransactionsListFilters(): Partial<TransactionsListFilterStat
       VALID_SUB_FILTERS.has(parsed.subFilter as TransactionSubFilter)
         ? (parsed.subFilter as TransactionSubFilter)
         : 'all';
+    const categoryIds = Array.isArray(parsed.categoryIds)
+      ? Array.from(
+          new Set(parsed.categoryIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+        )
+      : [];
     return {
       search: typeof parsed.search === 'string' ? parsed.search : '',
       typeFilter:
@@ -253,6 +259,7 @@ export function getTransactionsListFilters(): Partial<TransactionsListFilterStat
           ? parsed.typeFilter
           : 'all',
       subFilter,
+      categoryIds,
       currencyFilter: typeof parsed.currencyFilter === 'string' ? parsed.currencyFilter : 'all',
       accountFilter: typeof parsed.accountFilter === 'string' ? parsed.accountFilter : 'all',
       dateMode:

@@ -82,6 +82,9 @@ export async function ensureUserProfile(
   }
   const cleanName = (username || email.split('@')[0] || 'User').trim().slice(0, 60);
   const safeName = cleanName.length >= 2 ? cleanName : 'User';
+  if (snap.metadata.fromCache) {
+    return { uid, username: safeName, email };
+  }
   try {
     await setDoc(ref, {
       uid,
@@ -111,6 +114,16 @@ export async function loadUserDatabase(
         getDocs(query(collection(db, 'users', uid, 'loans'), where('ownerId', '==', uid), limit(100))),
         getDocs(query(collection(db, 'users', uid, 'investments'), where('ownerId', '==', uid), limit(100))),
       ]);
+
+    if (
+      settingsSnap.metadata.fromCache &&
+      !settingsSnap.exists() &&
+      accountsSnap.empty &&
+      categoriesSnap.empty &&
+      transactionsSnap.empty
+    ) {
+      throw new Error('Could not reach Cloud Firestore backend (client is offline)');
+    }
 
     const rawSettings = settingsSnap.exists() ? settingsSnap.data() : null;
     const settings: AppSettings = rawSettings
@@ -172,8 +185,13 @@ export async function loadUserDatabase(
       };
     });
 
-    // Provision default accounts and categories on a brand-new account once
-    if (accounts.length === 0 && categories.length === 0 && !settingsSnap.exists()) {
+    // Provision default accounts and categories on a brand-new account once (never from empty offline cache)
+    if (
+      !settingsSnap.metadata.fromCache &&
+      accounts.length === 0 &&
+      categories.length === 0 &&
+      !settingsSnap.exists()
+    ) {
       const defaultAccs = createDefaultAccounts();
       const defaultCats = createDefaultCategories();
       const batch = writeBatch(db);

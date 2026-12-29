@@ -2362,6 +2362,7 @@ export default function App() {
                   language={db.settings.language}
                   isDark={db.settings.theme === 'dark'}
                   t={t}
+                  onOpenInTransactions={() => navigateTo('transactions')}
                   onNotify={notify}
                 />
               )}
