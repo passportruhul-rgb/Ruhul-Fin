@@ -132,6 +132,15 @@ export async function loadUserDatabase(
           overviewSummaryCurrency: isValidCurrencyCode(rawSettings.overviewSummaryCurrency)
             ? rawSettings.overviewSummaryCurrency
             : undefined,
+          editLockEnabled: Boolean(rawSettings.editLockEnabled),
+          editLockPinHash:
+            typeof rawSettings.editLockPinHash === 'string' && rawSettings.editLockPinHash.length > 0
+              ? rawSettings.editLockPinHash
+              : undefined,
+          editLockPinSalt:
+            typeof rawSettings.editLockPinSalt === 'string' && rawSettings.editLockPinSalt.length > 0
+              ? rawSettings.editLockPinSalt
+              : undefined,
         }
       : {
           language: 'en',
@@ -322,6 +331,15 @@ export async function saveSettingsToCloud(uid: string, settings: AppSettings): P
         overviewSummaryCurrency: isValidCurrencyCode(settings.overviewSummaryCurrency)
           ? settings.overviewSummaryCurrency
           : undefined,
+        editLockEnabled: Boolean(settings.editLockEnabled),
+        editLockPinHash:
+          typeof settings.editLockPinHash === 'string' && settings.editLockPinHash.length > 0
+            ? settings.editLockPinHash.slice(0, 128)
+            : undefined,
+        editLockPinSalt:
+          typeof settings.editLockPinSalt === 'string' && settings.editLockPinSalt.length > 0
+            ? settings.editLockPinSalt.slice(0, 64)
+            : undefined,
         updatedAt: serverTimestamp(),
       })
     );
@@ -543,6 +561,17 @@ export async function replaceUserDatabaseInCloud(
           overviewSummaryCurrency: isValidCurrencyCode(nextDb.settings.overviewSummaryCurrency)
             ? nextDb.settings.overviewSummaryCurrency
             : undefined,
+          editLockEnabled: Boolean(nextDb.settings.editLockEnabled),
+          editLockPinHash:
+            typeof nextDb.settings.editLockPinHash === 'string' &&
+            nextDb.settings.editLockPinHash.length > 0
+              ? nextDb.settings.editLockPinHash.slice(0, 128)
+              : undefined,
+          editLockPinSalt:
+            typeof nextDb.settings.editLockPinSalt === 'string' &&
+            nextDb.settings.editLockPinSalt.length > 0
+              ? nextDb.settings.editLockPinSalt.slice(0, 64)
+              : undefined,
           updatedAt: serverTimestamp(),
         }),
       },

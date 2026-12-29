@@ -151,6 +151,9 @@ export interface AppSettings {
   overviewMaxCurrencies?: number; // Max cards shown at once (0 or undefined = all selected)
   overviewHiddenAccountIds?: string[]; // Accounts hidden from Dashboard "Accounts & Wallets" card
   overviewSummaryCurrency?: Currency; // Primary currency for the 6 compact summary boxes
+  editLockEnabled?: boolean; // true = records older than 2 days cannot be edited/deleted
+  editLockPinHash?: string; // SHA-256 salted hash of edit-lock PIN/password
+  editLockPinSalt?: string; // Random hex salt for edit-lock PIN hash
 }
 
 export interface FinanceDatabase {

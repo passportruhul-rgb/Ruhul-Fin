@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Clock,
   Info,
+  Lock,
   Pencil,
   Plus,
   Search,
@@ -32,6 +33,7 @@ import {
 import { ExportMediaButtons } from './ExportMediaButtons';
 import { sanitizeFilenamePart } from '../utils/exportMedia';
 import { getActiveCurrencies, getCurrencyName } from '../utils/currencies';
+import { getEditLockMessage, isEditLockedForRecord } from '../utils/editLock';
 
 type InvestmentFilterTab = 'all' | 'active' | 'completed' | 'loss';
 
@@ -50,6 +52,7 @@ interface InvestmentsViewProps {
   ) => void;
   onDeleteInvestment: (inv: Investment) => void;
   onDeleteEntry: (invId: string, entryId: string) => void;
+  editLockEnabled?: boolean;
   onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
 
@@ -65,6 +68,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   onUpdateInvestment,
   onDeleteInvestment,
   onDeleteEntry,
+  editLockEnabled = false,
   onNotify,
 }) => {
   const isBn = language === 'bn';
@@ -115,6 +119,10 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   }, [editingInv]);
 
   const openEditInvestment = (inv: Investment) => {
+    if (isEditLockedForRecord(inv.createdAt, inv.date, editLockEnabled)) {
+      onNotify(getEditLockMessage(isBn), 'info');
+      return;
+    }
     setEditingInv(inv);
     setEditName(inv.name);
     setEditOrganization(inv.organization);
@@ -476,6 +484,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             const linkedTxs = linkedTxsByInv.get(inv.id) ?? [];
             const principalTxs = linkedTxs.filter((tx) => tx.refAction === 'inv_principal');
             const totalHistoryCount = inv.entries.length + principalTxs.length;
+            const isInvLocked = isEditLockedForRecord(inv.createdAt, inv.date, editLockEnabled);
 
             const recoveredTotal = m.returnedPrincipal + m.totalLoss;
             const recoveryPct =
@@ -706,23 +715,37 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                       }}
                       onNotify={onNotify}
                     />
-                    <button
-                      type="button"
-                      onClick={() => openEditInvestment(inv)}
-                      aria-label={t.actions.edit}
-                      title={t.actions.edit}
-                      className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/60 dark:hover:text-emerald-400"
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteInvestment(inv)}
-                      aria-label={t.actions.delete}
-                      className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    {isInvLocked ? (
+                      <button
+                        type="button"
+                        onClick={() => onNotify(getEditLockMessage(isBn), 'info')}
+                        aria-label={isBn ? 'এডিট লক করা' : 'Locked'}
+                        title={getEditLockMessage(isBn)}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/60"
+                      >
+                        <Lock className="h-4 w-4" />
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEditInvestment(inv)}
+                          aria-label={t.actions.edit}
+                          title={t.actions.edit}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/60 dark:hover:text-emerald-400"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteInvestment(inv)}
+                          aria-label={t.actions.delete}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -805,15 +828,28 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                                   {isLoss ? '-' : ''}
                                   {formatMoney(entry.amount, inv.currency, currencyDisplay)}
                                 </span>
-                                <button
-                                  data-export-ignore="true"
-                                  type="button"
-                                  onClick={() => onDeleteEntry(inv.id, entry.id)}
-                                  aria-label={t.actions.delete}
-                                  className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
+                                {isEditLockedForRecord(entry.createdAt, entry.date, editLockEnabled) ? (
+                                  <button
+                                    data-export-ignore="true"
+                                    type="button"
+                                    onClick={() => onNotify(getEditLockMessage(isBn), 'info')}
+                                    aria-label={isBn ? 'এডিট লক করা' : 'Locked'}
+                                    title={getEditLockMessage(isBn)}
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/60"
+                                  >
+                                    <Lock className="h-3.5 w-3.5" />
+                                  </button>
+                                ) : (
+                                  <button
+                                    data-export-ignore="true"
+                                    type="button"
+                                    onClick={() => onDeleteEntry(inv.id, entry.id)}
+                                    aria-label={t.actions.delete}
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </div>
                           );

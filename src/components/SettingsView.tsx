@@ -1,4 +1,5 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowUp,
@@ -10,6 +11,7 @@ import {
   EyeOff,
   Folder,
   KeyRound,
+  Lock,
   LogOut,
   Mail,
   MapPin,
@@ -20,9 +22,11 @@ import {
   RefreshCw,
   RotateCcw,
   Share2,
+  ShieldCheck,
   Smartphone,
   Sun,
   Trash2,
+  Unlock,
   Upload,
   X,
 } from 'lucide-react';
@@ -52,6 +56,7 @@ import {
   getGroupedCurrencies,
   REGION_LABELS,
 } from '../utils/currencies';
+import { hashEditPin, verifyEditPin } from '../utils/editLock';
 
 interface SettingsViewProps {
   accounts: Account[];
@@ -103,6 +108,7 @@ interface SettingsViewProps {
   userDisplayName: string;
   userEmail: string;
   onSendPasswordReset: () => void;
+  onVerifyAccountPassword?: (password: string) => Promise<boolean>;
   onSignOut: () => void;
 }
 
@@ -143,6 +149,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   userDisplayName,
   userEmail,
   onSendPasswordReset,
+  onVerifyAccountPassword,
   onSignOut,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -170,6 +177,249 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
   const [reorderAccounts, setReorderAccounts] = useState(false);
   const [reorderCategories, setReorderCategories] = useState(false);
+
+  // Edit & Delete Lock PIN modal state
+  type PinModalMode = 'setup' | 'verify_toggle' | 'change_pin' | 'reset_pin';
+  const [pinModalMode, setPinModalMode] = useState<PinModalMode | null>(null);
+  const [pinTargetLockEnabled, setPinTargetLockEnabled] = useState<boolean>(false);
+  const [pinCurrentInput, setPinCurrentInput] = useState('');
+  const [pinNewInput, setPinNewInput] = useState('');
+  const [pinConfirmInput, setPinConfirmInput] = useState('');
+  const [resetAccountPassword, setResetAccountPassword] = useState('');
+  const [resetVerifiedForNewPin, setResetVerifiedForNewPin] = useState(false);
+  const [pinError, setPinError] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinFeedback, setPinFeedback] = useState('');
+
+  useEffect(() => {
+    if (!pinModalMode) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && !pinBusy) {
+        setPinModalMode(null);
+        setPinError('');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [pinModalMode, pinBusy]);
+
+  useEffect(() => {
+    if (!pinFeedback) return;
+    const timer = window.setTimeout(() => setPinFeedback(''), 4500);
+    return () => window.clearTimeout(timer);
+  }, [pinFeedback]);
+
+  const editLockEnabled = Boolean(settings.editLockEnabled);
+  const allowEditAnytime = !editLockEnabled;
+  const hasEditPin = Boolean(settings.editLockPinHash && settings.editLockPinSalt);
+
+  const openPinModal = (mode: PinModalMode, targetLock = editLockEnabled) => {
+    setPinModalMode(mode);
+    setPinTargetLockEnabled(targetLock);
+    setPinCurrentInput('');
+    setPinNewInput('');
+    setPinConfirmInput('');
+    setResetAccountPassword('');
+    setResetVerifiedForNewPin(false);
+    setPinError('');
+  };
+
+  const closePinModal = () => {
+    if (pinBusy) return;
+    setPinModalMode(null);
+    setPinError('');
+  };
+
+  const handleToggleEditAllowClick = () => {
+    const nextLockEnabled = !editLockEnabled;
+    if (!hasEditPin) {
+      openPinModal('setup', nextLockEnabled);
+    } else {
+      openPinModal('verify_toggle', nextLockEnabled);
+    }
+  };
+
+  const handlePinModalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pinModalMode) return;
+    setPinError('');
+    setPinBusy(true);
+    try {
+      if (pinModalMode === 'setup') {
+        const nextPin = pinNewInput.trim();
+        if (nextPin.length < 4) {
+          setPinError(
+            isBn
+              ? 'পিন বা পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।'
+              : 'PIN or password must be at least 4 characters.'
+          );
+          return;
+        }
+        if (nextPin !== pinConfirmInput.trim()) {
+          setPinError(
+            isBn
+              ? 'দুইবার দেয়া পিন/পাসওয়ার্ড মেলেনি।'
+              : 'PIN confirmation does not match.'
+          );
+          return;
+        }
+        const { hash, salt } = await hashEditPin(nextPin);
+        onUpdateSettings({
+          editLockPinHash: hash,
+          editLockPinSalt: salt,
+          editLockEnabled: pinTargetLockEnabled,
+        });
+        setPinModalMode(null);
+        setPinFeedback(
+          pinTargetLockEnabled
+            ? isBn
+              ? 'পিন সেট হয়েছে এবং ২ দিন পর এডিট লক চালু হয়েছে।'
+              : 'PIN set and 2-day edit lock enabled.'
+            : isBn
+              ? 'পিন সেট হয়েছে এবং যেকোনো সময় এডিট অনুমতি চালু রয়েছে।'
+              : 'PIN set and editing anytime is enabled.'
+        );
+        return;
+      }
+
+      if (pinModalMode === 'verify_toggle') {
+        const ok = await verifyEditPin(
+          pinCurrentInput.trim(),
+          settings.editLockPinHash,
+          settings.editLockPinSalt
+        );
+        if (!ok) {
+          setPinError(
+            isBn ? 'ভুল পিন বা পাসওয়ার্ড। আবার চেষ্টা করুন।' : 'Incorrect PIN or password.'
+          );
+          return;
+        }
+        onUpdateSettings({ editLockEnabled: pinTargetLockEnabled });
+        setPinModalMode(null);
+        setPinFeedback(
+          pinTargetLockEnabled
+            ? isBn
+              ? 'এখন ২ দিন পর কোনো এন্ট্রি এডিট বা ডিলিট করা যাবে না।'
+              : 'Edit lock enabled: entries older than 2 days are locked.'
+            : isBn
+              ? 'এখন যেকোনো সময় সব এন্ট্রি এডিট ও ডিলিট করা যাবে।'
+              : 'Allow edit anytime enabled for all records.'
+        );
+        return;
+      }
+
+      if (pinModalMode === 'change_pin') {
+        const ok = await verifyEditPin(
+          pinCurrentInput.trim(),
+          settings.editLockPinHash,
+          settings.editLockPinSalt
+        );
+        if (!ok) {
+          setPinError(
+            isBn ? 'বর্তমান পিন বা পাসওয়ার্ড সঠিক নয়।' : 'Current PIN or password is incorrect.'
+          );
+          return;
+        }
+        const nextPin = pinNewInput.trim();
+        if (nextPin.length < 4) {
+          setPinError(
+            isBn
+              ? 'নতুন পিন/পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।'
+              : 'New PIN or password must be at least 4 characters.'
+          );
+          return;
+        }
+        if (nextPin !== pinConfirmInput.trim()) {
+          setPinError(
+            isBn ? 'নতুন পিন দুইবার মেলেনি।' : 'New PIN confirmation does not match.'
+          );
+          return;
+        }
+        const { hash, salt } = await hashEditPin(nextPin);
+        onUpdateSettings({
+          editLockPinHash: hash,
+          editLockPinSalt: salt,
+        });
+        setPinModalMode(null);
+        setPinFeedback(isBn ? 'পিন সফলভাবে পরিবর্তন হয়েছে।' : 'PIN updated successfully.');
+        return;
+      }
+
+      if (pinModalMode === 'reset_pin') {
+        if (!resetVerifiedForNewPin) {
+          if (!onVerifyAccountPassword) {
+            setPinError(
+              isBn
+                ? 'রিসেট করতে ক্লাউড একাউন্টে লগইন থাকতে হবে।'
+                : 'Sign in to your Cloud account to verify and reset the PIN.'
+            );
+            return;
+          }
+          if (!resetAccountPassword.trim()) {
+            setPinError(
+              isBn
+                ? 'আপনার একাউন্ট লগইন পাসওয়ার্ড দিন।'
+                : 'Enter your account login password.'
+            );
+            return;
+          }
+          const verified = await onVerifyAccountPassword(resetAccountPassword);
+          if (!verified) {
+            setPinError(
+              isBn
+                ? 'একাউন্ট পাসওয়ার্ড সঠিক নয়। ভুলে গেলে নিচের লিংকে চাপ দিয়ে ইমেইলে পাসওয়ার্ড রিসেট করুন।'
+                : 'Incorrect account password. Use the email reset link below if forgotten.'
+            );
+            return;
+          }
+          setResetVerifiedForNewPin(true);
+          setResetAccountPassword('');
+          setPinNewInput('');
+          setPinConfirmInput('');
+          return;
+        }
+
+        const nextPin = pinNewInput.trim();
+        if (nextPin.length < 4) {
+          setPinError(
+            isBn
+              ? 'নতুন পিন/পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।'
+              : 'New PIN or password must be at least 4 characters.'
+          );
+          return;
+        }
+        if (nextPin !== pinConfirmInput.trim()) {
+          setPinError(
+            isBn ? 'নতুন পিন দুইবার মেলেনি।' : 'New PIN confirmation does not match.'
+          );
+          return;
+        }
+        const { hash, salt } = await hashEditPin(nextPin);
+        onUpdateSettings({
+          editLockPinHash: hash,
+          editLockPinSalt: salt,
+        });
+        setPinModalMode(null);
+        setResetVerifiedForNewPin(false);
+        setPinFeedback(
+          isBn ? 'নতুন পিন সফলভাবে রিসেট হয়েছে।' : 'PIN has been reset successfully.'
+        );
+      }
+    } catch {
+      setPinError(
+        isBn
+          ? 'নিরাপদ এনক্রিপশন পাওয়া যায়নি। HTTPS ব্রাউজার ব্যবহার করুন।'
+          : 'Secure crypto is unavailable in this context.'
+      );
+    } finally {
+      setPinBusy(false);
+    }
+  };
 
   const toggleHiddenSection = (key: keyof SettingsHiddenSections) => {
     setHiddenSections((prev) => {
@@ -544,6 +794,116 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             {renderCurrencyOptions()}
           </select>
+        </div>
+      </section>
+
+      {/* Edit & Delete Lock (2-day protection with PIN) */}
+      <section className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              {allowEditAnytime ? (
+                <Unlock className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+              ) : (
+                <Lock className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              )}
+              <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
+                {isBn ? 'এডিট ও ডিলিট নিরাপত্তা' : 'Edit & Delete Lock'}
+              </h2>
+            </div>
+            <p className="text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+              {isBn
+                ? 'চালু (ON) থাকলে তালিকা, ঋণ ও বিনিয়োগের সব এন্ট্রি যেকোনো সময় এডিট/ডিলিট করা যাবে। বন্ধ (OFF) থাকলে ইনপুট দেয়ার ২ দিন (৪৮ ঘণ্টা) পর আর এডিট বা ডিলিট করা যাবে না। সুইচ পরিবর্তন করতে পিন লাগবে এবং পরিবর্তন না করা পর্যন্ত সেই অবস্থাতেই থাকবে।'
+                : 'When ON, all transactions, loans, and investments can be edited/deleted anytime. When OFF, entries older than 2 days (48 hours) after input are locked. Requires your PIN to toggle and stays in the chosen state.'}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={allowEditAnytime}
+            aria-label={
+              isBn ? 'যেকোনো সময় এডিট অনুমতি টগল' : 'Toggle allow edit anytime'
+            }
+            onClick={handleToggleEditAllowClick}
+            className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
+              allowEditAnytime
+                ? 'border-emerald-700 bg-emerald-600 dark:border-emerald-500 dark:bg-emerald-600'
+                : 'border-amber-500 bg-amber-500/20 dark:border-amber-500/70 dark:bg-amber-950/60'
+            }`}
+          >
+            <span
+              className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-sm transition-transform ${
+                allowEditAnytime ? 'translate-x-7' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
+            allowEditAnytime
+              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-200'
+              : 'border-amber-200 bg-amber-50/80 text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200'
+          }`}
+        >
+          <span className="font-semibold">
+            {allowEditAnytime
+              ? isBn
+                ? 'বর্তমান অবস্থা: চালু — যেকোনো সময় এডিট/ডিলিট করা যাবে'
+                : 'Current status: ON — Edit & delete anytime allowed'
+              : isBn
+                ? 'বর্তমান অবস্থা: বন্ধ — ২ দিনের পুরোনো এন্ট্রি লক করা আছে'
+                : 'Current status: OFF — Entries older than 2 days are locked'}
+          </span>
+          <span className="text-[11px] opacity-85">
+            {hasEditPin
+              ? isBn
+                ? 'পিন সুরক্ষিত'
+                : 'PIN Protected'
+              : isBn
+                ? 'পিন সেট করা হয়নি'
+                : 'No PIN set yet'}
+          </span>
+        </div>
+
+        {pinFeedback && (
+          <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
+            <ShieldCheck className="h-4 w-4 shrink-0" />
+            <span>{pinFeedback}</span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!hasEditPin ? (
+            <button
+              type="button"
+              onClick={() => openPinModal('setup', editLockEnabled)}
+              className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>{isBn ? 'পিন সেট করুন' : 'Set PIN'}</span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => openPinModal('change_pin')}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 text-xs font-semibold text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200 dark:hover:bg-neutral-800"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span>{isBn ? 'পিন পরিবর্তন' : 'Change PIN'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openPinModal('reset_pin')}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/70"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>{isBn ? 'পিন রিসেট' : 'Reset PIN'}</span>
+              </button>
+            </>
+          )}
         </div>
       </section>
 
@@ -1911,6 +2271,252 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Edit & Delete Lock PIN Modal (portaled to body for reliable viewport centering) */}
+      {pinModalMode &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-export-ignore="true"
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-black/55 p-4"
+            onClick={closePinModal}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="edit-lock-pin-title"
+              className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-neutral-200 bg-white p-5 shadow-xl dark:border-neutral-800 dark:bg-[#121D18] sm:p-6"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="mb-4 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2
+                    id="edit-lock-pin-title"
+                    className="flex items-center gap-2 text-lg font-bold text-neutral-900 dark:text-neutral-50"
+                  >
+                    <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                    <span>
+                      {pinModalMode === 'setup'
+                        ? isBn
+                          ? 'এডিট লক পিন সেট করুন'
+                          : 'Set Edit Lock PIN'
+                        : pinModalMode === 'verify_toggle'
+                          ? pinTargetLockEnabled
+                            ? isBn
+                              ? '২ দিন পর এডিট লক চালু করুন'
+                              : 'Enable 2-Day Edit Lock'
+                            : isBn
+                              ? 'যেকোনো সময় এডিট চালু করুন'
+                              : 'Allow Edit Anytime'
+                          : pinModalMode === 'change_pin'
+                            ? isBn
+                              ? 'পিন পরিবর্তন করুন'
+                              : 'Change PIN'
+                            : isBn
+                              ? 'পিন রিসেট করুন'
+                              : 'Reset PIN'}
+                    </span>
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                    {pinModalMode === 'setup'
+                      ? isBn
+                        ? 'সুইচ অন/অফ সুরক্ষিত রাখতে কমপক্ষে ৪ অক্ষরের একটি পিন বা পাসওয়ার্ড দিন।'
+                        : 'Choose a PIN or password (min 4 characters) to protect the edit lock toggle.'
+                      : pinModalMode === 'verify_toggle'
+                        ? isBn
+                          ? 'অবস্থা পরিবর্তন করতে আপনার বর্তমান পিন/পাসওয়ার্ড দিন।'
+                          : 'Enter your current PIN or password to switch this setting.'
+                        : pinModalMode === 'change_pin'
+                          ? isBn
+                            ? 'বর্তমান পিন যাচাই করে নতুন পিন সেট করুন।'
+                            : 'Verify your current PIN and set a new one.'
+                          : resetVerifiedForNewPin
+                            ? isBn
+                              ? 'একাউন্ট যাচাই সফল হয়েছে। এখন নতুন পিন/পাসওয়ার্ড দিন।'
+                              : 'Account verified. Enter your new PIN or password.'
+                            : isBn
+                              ? 'নিজস্ব মেইল সার্ভার না থাকায় সরাসরি ৬ ডিজিট OTP ইমেইল পাঠানো যায় না। এর পরিবর্তে আপনার ক্লাউড একাউন্ট পাসওয়ার্ড যাচাই করে পিন রিসেট করতে পারবেন।'
+                              : 'Because this static web app has no private mail server, it cannot send a custom 6-digit OTP email. Instead, verify your Cloud account password to reset your PIN.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={closePinModal}
+                  aria-label={t.actions.cancel}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <form onSubmit={(e) => void handlePinModalSubmit(e)} className="space-y-3.5">
+                {(pinModalMode === 'verify_toggle' || pinModalMode === 'change_pin') && (
+                  <div>
+                    <label
+                      htmlFor="edit-lock-current-pin"
+                      className="mb-1.5 block text-xs font-semibold text-neutral-700 dark:text-neutral-200"
+                    >
+                      {isBn ? 'বর্তমান পিন / পাসওয়ার্ড' : 'Current PIN / Password'}
+                    </label>
+                    <input
+                      id="edit-lock-current-pin"
+                      type="password"
+                      autoComplete="current-password"
+                      value={pinCurrentInput}
+                      onChange={(e) => setPinCurrentInput(e.target.value)}
+                      placeholder={isBn ? 'পিন লিখুন...' : 'Enter PIN...'}
+                      className="min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3.5 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+                      autoFocus
+                      required
+                    />
+                  </div>
+                )}
+
+                {pinModalMode === 'reset_pin' && !resetVerifiedForNewPin && (
+                  <div className="space-y-3">
+                    {onVerifyAccountPassword ? (
+                      <>
+                        <div className="rounded-xl border border-sky-200 bg-sky-50/80 px-3 py-2 text-xs text-sky-900 dark:border-sky-900/70 dark:bg-sky-950/40 dark:text-sky-200">
+                          <span className="font-semibold">
+                            {isBn ? 'একাউন্ট ইমেইল: ' : 'Account email: '}
+                          </span>
+                          <span className="break-all font-mono">{userEmail}</span>
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="edit-lock-account-password"
+                            className="mb-1.5 block text-xs font-semibold text-neutral-700 dark:text-neutral-200"
+                          >
+                            {isBn ? 'ক্লাউড একাউন্ট লগইন পাসওয়ার্ড' : 'Cloud Account Login Password'}
+                          </label>
+                          <input
+                            id="edit-lock-account-password"
+                            type="password"
+                            autoComplete="current-password"
+                            value={resetAccountPassword}
+                            onChange={(e) => setResetAccountPassword(e.target.value)}
+                            placeholder={isBn ? 'আপনার লগইন পাসওয়ার্ড...' : 'Your login password...'}
+                            className="min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3.5 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+                            autoFocus
+                            required
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onSendPasswordReset}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
+                        >
+                          <Mail className="h-3.5 w-3.5" />
+                          <span>
+                            {isBn
+                              ? 'লগইন পাসওয়ার্ড ভুলে গেছেন? ইমেইলে রিসেট লিংক পাঠান'
+                              : 'Forgot login password? Send reset link to email'}
+                          </span>
+                        </button>
+                      </>
+                    ) : (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200">
+                        {isBn
+                          ? 'আপনি এখন অফলাইন মোডে আছেন। ইমেইল-ভিত্তিক পিন রিসেট ব্যবহার করতে সেটিংসের উপরের অংশ থেকে ক্লাউড একাউন্টে লগইন করুন।'
+                          : 'You are currently in Offline Mode. Sign in to your Cloud account at the top of Settings to reset your PIN with your account email & password.'}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(pinModalMode === 'setup' ||
+                  pinModalMode === 'change_pin' ||
+                  (pinModalMode === 'reset_pin' && resetVerifiedForNewPin)) && (
+                  <>
+                    <div>
+                      <label
+                        htmlFor="edit-lock-new-pin"
+                        className="mb-1.5 block text-xs font-semibold text-neutral-700 dark:text-neutral-200"
+                      >
+                        {isBn ? 'নতুন পিন / পাসওয়ার্ড (কমপক্ষে ৪ অক্ষর)' : 'New PIN / Password (min 4 chars)'}
+                      </label>
+                      <input
+                        id="edit-lock-new-pin"
+                        type="password"
+                        autoComplete="new-password"
+                        value={pinNewInput}
+                        onChange={(e) => setPinNewInput(e.target.value)}
+                        placeholder={isBn ? 'নতুন পিন লিখুন...' : 'Enter new PIN...'}
+                        className="min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3.5 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="edit-lock-confirm-pin"
+                        className="mb-1.5 block text-xs font-semibold text-neutral-700 dark:text-neutral-200"
+                      >
+                        {isBn ? 'পিন / পাসওয়ার্ড আবার লিখুন' : 'Confirm PIN / Password'}
+                      </label>
+                      <input
+                        id="edit-lock-confirm-pin"
+                        type="password"
+                        autoComplete="new-password"
+                        value={pinConfirmInput}
+                        onChange={(e) => setPinConfirmInput(e.target.value)}
+                        placeholder={isBn ? 'পুনরায় পিন লিখুন...' : 'Confirm PIN...'}
+                        className="min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3.5 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+                        required
+                      />
+                    </div>
+                  </>
+                )}
+
+                {pinModalMode === 'verify_toggle' && (
+                  <button
+                    type="button"
+                    onClick={() => openPinModal('reset_pin')}
+                    className="text-xs font-semibold text-amber-700 hover:underline dark:text-amber-400"
+                  >
+                    {isBn ? 'পিন ভুলে গেছেন? রিসেট করুন' : 'Forgot PIN? Reset it'}
+                  </button>
+                )}
+
+                {pinError && (
+                  <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                    {pinError}
+                  </p>
+                )}
+
+                <div className="flex items-center gap-2.5 pt-1">
+                  {!(pinModalMode === 'reset_pin' && !resetVerifiedForNewPin && !onVerifyAccountPassword) && (
+                    <button
+                      type="submit"
+                      disabled={pinBusy}
+                      className="min-h-[44px] flex-1 rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 dark:bg-emerald-600"
+                    >
+                      {pinBusy
+                        ? isBn
+                          ? 'যাচাই হচ্ছে...'
+                          : 'Verifying...'
+                        : pinModalMode === 'reset_pin' && !resetVerifiedForNewPin
+                          ? isBn
+                            ? 'পাসওয়ার্ড যাচাই করুন'
+                            : 'Verify Password'
+                          : isBn
+                            ? 'নিশ্চিত করুন'
+                            : 'Confirm'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={closePinModal}
+                    disabled={pinBusy}
+                    className="min-h-[44px] rounded-xl border border-neutral-200 px-4 text-sm font-medium text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                  >
+                    {t.actions.cancel}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

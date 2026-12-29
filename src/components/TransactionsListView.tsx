@@ -39,6 +39,7 @@ interface TransactionsListViewProps {
   t: Translations;
   onEdit: (tx: Transaction) => void;
   onDelete: (tx: Transaction) => void;
+  editLockEnabled?: boolean;
   onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
 
@@ -52,6 +53,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
   t,
   onEdit,
   onDelete,
+  editLockEnabled = false,
   onNotify,
 }) => {
   const pageRef = useRef<HTMLDivElement | null>(null);
@@ -1098,6 +1100,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
                 currencyDisplay={currencyDisplay}
                 onEdit={onEdit}
                 onDelete={onDelete}
+                editLockEnabled={editLockEnabled}
                 editLabel={t.actions.edit}
                 deleteLabel={t.actions.delete}
               />

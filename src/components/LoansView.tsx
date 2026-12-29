@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Lock,
   Pencil,
   Plus,
   Search,
@@ -30,6 +31,7 @@ import {
 import { ExportMediaButtons } from './ExportMediaButtons';
 import { sanitizeFilenamePart } from '../utils/exportMedia';
 import { getActiveCurrencies, getCurrencyName } from '../utils/currencies';
+import { getEditLockMessage, isEditLockedForRecord } from '../utils/editLock';
 
 interface LoansViewProps {
   loans: Loan[];
@@ -46,6 +48,7 @@ interface LoansViewProps {
   ) => void;
   onDeleteLoan: (loan: Loan) => void;
   onDeleteRepayment: (loanId: string, repaymentId: string) => void;
+  editLockEnabled?: boolean;
   onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
 
@@ -61,6 +64,7 @@ export const LoansView: React.FC<LoansViewProps> = ({
   onUpdateLoan,
   onDeleteLoan,
   onDeleteRepayment,
+  editLockEnabled = false,
   onNotify,
 }) => {
   const isBn = language === 'bn';
@@ -94,6 +98,10 @@ export const LoansView: React.FC<LoansViewProps> = ({
   );
 
   const openEditLoan = (loan: Loan) => {
+    if (isEditLockedForRecord(loan.createdAt, loan.date, editLockEnabled)) {
+      onNotify(getEditLockMessage(isBn), 'info');
+      return;
+    }
     setEditingLoan(loan);
     setEditCounterparty(loan.counterparty);
     setEditDirection(loan.direction);
@@ -356,6 +364,7 @@ export const LoansView: React.FC<LoansViewProps> = ({
             const isExpanded = expandedId === loan.id;
             const originAcc = loan.accountId ? accountNameById.get(loan.accountId) : undefined;
             const linkedTxs = linkedTxsByLoan.get(loan.id) ?? [];
+            const isLoanLocked = isEditLockedForRecord(loan.createdAt, loan.date, editLockEnabled);
 
             const StatusIcon =
               metrics.status === 'paid'
@@ -509,23 +518,37 @@ export const LoansView: React.FC<LoansViewProps> = ({
                       }}
                       onNotify={onNotify}
                     />
-                    <button
-                      type="button"
-                      onClick={() => openEditLoan(loan)}
-                      aria-label={t.actions.edit}
-                      title={t.actions.edit}
-                      className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/60 dark:hover:text-emerald-400"
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteLoan(loan)}
-                      aria-label={t.actions.delete}
-                      className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    {isLoanLocked ? (
+                      <button
+                        type="button"
+                        onClick={() => onNotify(getEditLockMessage(isBn), 'info')}
+                        aria-label={isBn ? 'এডিট লক করা' : 'Locked'}
+                        title={getEditLockMessage(isBn)}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/60"
+                      >
+                        <Lock className="h-4 w-4" />
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEditLoan(loan)}
+                          aria-label={t.actions.edit}
+                          title={t.actions.edit}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/60 dark:hover:text-emerald-400"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteLoan(loan)}
+                          aria-label={t.actions.delete}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -604,15 +627,28 @@ export const LoansView: React.FC<LoansViewProps> = ({
                                 <span className="whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
                                   {formatMoney(rep.amount, loan.currency, currencyDisplay)}
                                 </span>
-                                <button
-                                  data-export-ignore="true"
-                                  type="button"
-                                  onClick={() => onDeleteRepayment(loan.id, rep.id)}
-                                  aria-label={t.actions.delete}
-                                  className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
+                                {isEditLockedForRecord(rep.createdAt, rep.date, editLockEnabled) ? (
+                                  <button
+                                    data-export-ignore="true"
+                                    type="button"
+                                    onClick={() => onNotify(getEditLockMessage(isBn), 'info')}
+                                    aria-label={isBn ? 'এডিট লক করা' : 'Locked'}
+                                    title={getEditLockMessage(isBn)}
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/60"
+                                  >
+                                    <Lock className="h-3.5 w-3.5" />
+                                  </button>
+                                ) : (
+                                  <button
+                                    data-export-ignore="true"
+                                    type="button"
+                                    onClick={() => onDeleteRepayment(loan.id, rep.id)}
+                                    aria-label={t.actions.delete}
+                                    className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </div>
                           );

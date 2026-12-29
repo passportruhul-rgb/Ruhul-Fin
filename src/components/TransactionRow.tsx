@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   HandCoins,
+  Lock,
   Pencil,
   Trash2,
   TrendingDown,
@@ -17,6 +18,7 @@ import {
   TransactionRefAction,
 } from '../types/finance';
 import { formatDisplayDate, formatMoney } from '../utils/finance';
+import { isEditLockedForRecord } from '../utils/editLock';
 
 interface TransactionRowProps {
   transaction: Transaction;
@@ -25,6 +27,7 @@ interface TransactionRowProps {
   currencyDisplay: CurrencyDisplay;
   onEdit?: (tx: Transaction) => void;
   onDelete?: (tx: Transaction) => void;
+  editLockEnabled?: boolean;
   editLabel: string;
   deleteLabel: string;
 }
@@ -47,9 +50,15 @@ export const TransactionRow: React.FC<TransactionRowProps> = React.memo(({
   currencyDisplay,
   onEdit,
   onDelete,
+  editLockEnabled = false,
   editLabel,
   deleteLabel,
 }) => {
+  const isLocked = isEditLockedForRecord(
+    transaction.createdAt,
+    transaction.date,
+    editLockEnabled
+  );
   const fromAccount = accounts.find((a) => a.id === transaction.accountId);
   const toAccount = transaction.toAccountId
     ? accounts.find((a) => a.id === transaction.toAccountId)
@@ -201,27 +210,41 @@ export const TransactionRow: React.FC<TransactionRowProps> = React.memo(({
 
         {(onEdit || onDelete) && (
           <div data-export-ignore="true" className="flex items-center">
-            {onEdit && !transaction.refAction && (
+            {isLocked ? (
               <button
                 type="button"
-                onClick={() => onEdit(transaction)}
-                title={editLabel}
-                aria-label={editLabel}
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-emerald-700 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-emerald-400"
+                onClick={() => (onEdit ? onEdit(transaction) : onDelete?.(transaction))}
+                title="Locked (2+ days)"
+                aria-label="Locked"
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-amber-600/85 transition-colors hover:bg-amber-50 dark:text-amber-400/85 dark:hover:bg-amber-950/40"
               >
-                <Pencil className="h-4 w-4" />
+                <Lock className="h-4 w-4" />
               </button>
-            )}
-            {onDelete && (
-              <button
-                type="button"
-                onClick={() => onDelete(transaction)}
-                title={deleteLabel}
-                aria-label={deleteLabel}
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-neutral-400 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:text-neutral-500 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
+            ) : (
+              <>
+                {onEdit && !transaction.refAction && (
+                  <button
+                    type="button"
+                    onClick={() => onEdit(transaction)}
+                    title={editLabel}
+                    aria-label={editLabel}
+                    className="flex h-9 w-9 items-center justify-center rounded-lg text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-emerald-700 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-emerald-400"
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                )}
+                {onDelete && (
+                  <button
+                    type="button"
+                    onClick={() => onDelete(transaction)}
+                    title={deleteLabel}
+                    aria-label={deleteLabel}
+                    className="flex h-9 w-9 items-center justify-center rounded-lg text-neutral-400 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:text-neutral-500 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                )}
+              </>
             )}
           </div>
         )}

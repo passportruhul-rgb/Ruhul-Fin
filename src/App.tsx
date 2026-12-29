@@ -1,5 +1,12 @@
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, sendPasswordResetEmail, signOut, User } from 'firebase/auth';
+import {
+  EmailAuthProvider,
+  onAuthStateChanged,
+  reauthenticateWithCredential,
+  sendPasswordResetEmail,
+  signOut,
+  User,
+} from 'firebase/auth';
 import {
   BarChart3,
   Cloud,
@@ -90,6 +97,7 @@ import {
   isRemittanceCategoryName,
   isVatFeeTx,
 } from './utils/finance';
+import { getEditLockMessage, isEditLockedForRecord } from './utils/editLock';
 import { getActiveCurrencies, resolveVisibleOverviewCurrencies } from './utils/currencies';
 import { translations } from './i18n/translations';
 import { DashboardView } from './components/DashboardView';
@@ -561,12 +569,36 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
+  const isLockedGuard = (createdAt: string | undefined, date: string | undefined): boolean => {
+    if (isEditLockedForRecord(createdAt, date, db.settings.editLockEnabled)) {
+      notify(getEditLockMessage(db.settings.language === 'bn'), 'info');
+      return true;
+    }
+    return false;
+  };
+
   const handleEditTransaction = (tx: Transaction) => {
+    if (isLockedGuard(tx.createdAt, tx.date)) return;
+    if (tx.linkedPairTxId) {
+      const pairedTx = db.transactions.find((item) => item.id === tx.linkedPairTxId);
+      if (pairedTx && isLockedGuard(pairedTx.createdAt, pairedTx.date)) return;
+    }
     setEditingTx(tx);
     setFormInitialMode(tx.linkedPairTxId ? 'remittance' : tx.type);
     setFormInitialRefId(undefined);
     setActiveTab('add');
     window.scrollTo({ top: 0, behavior: 'instant' });
+  };
+
+  const handleVerifyAccountPassword = async (password: string): Promise<boolean> => {
+    if (!user?.email) return false;
+    try {
+      const cred = EmailAuthProvider.credential(user.email, password);
+      await reauthenticateWithCredential(user, cred);
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   // Auth actions
@@ -649,6 +681,7 @@ export default function App() {
     if (editingId) {
       const existing = db.transactions.find((tItem) => tItem.id === editingId);
       if (!existing) return;
+      if (isLockedGuard(existing.createdAt, existing.date)) return;
       const updated: Transaction = { ...existing, ...payload, updatedAt: now };
       setDb((prev) => ({
         ...prev,
@@ -796,6 +829,12 @@ export default function App() {
     const existingFrom = db.transactions.find((item) => item.id === payload.fromTxId);
     const existingTo = db.transactions.find((item) => item.id === payload.toTxId);
     if (!existingFrom || !existingTo) return;
+    if (
+      isLockedGuard(existingFrom.createdAt, existingFrom.date) ||
+      isLockedGuard(existingTo.createdAt, existingTo.date)
+    ) {
+      return;
+    }
 
     const now = new Date().toISOString();
     const rate = Math.round((payload.toAmount / payload.fromAmount) * 10000) / 10000;
@@ -870,6 +909,7 @@ export default function App() {
     if (!canOperate) return;
     const existingTransfer = db.transactions.find((item) => item.id === payload.transferId);
     if (!existingTransfer) return;
+    if (isLockedGuard(existingTransfer.createdAt, existingTransfer.date)) return;
 
     const now = new Date().toISOString();
     const updatedTransfer: Transaction = {
@@ -1219,9 +1259,11 @@ export default function App() {
 
   const handleDeleteTransaction = (tx: Transaction) => {
     if (!canOperate) return;
+    if (isLockedGuard(tx.createdAt, tx.date)) return;
     const pairedTx = tx.linkedPairTxId
       ? db.transactions.find((item) => item.id === tx.linkedPairTxId)
       : undefined;
+    if (pairedTx && isLockedGuard(pairedTx.createdAt, pairedTx.date)) return;
     const deleteIds = new Set<string>([tx.id]);
     if (pairedTx) deleteIds.add(pairedTx.id);
 
@@ -1443,6 +1485,7 @@ export default function App() {
     if (!canOperate) return;
     const existing = db.loans.find((l) => l.id === loanId);
     if (!existing) return;
+    if (isLockedGuard(existing.createdAt, existing.date)) return;
     const now = new Date().toISOString();
     const updatedLoan: Loan = {
       ...existing,
@@ -1520,6 +1563,7 @@ export default function App() {
 
   const handleDeleteLoan = (loan: Loan) => {
     if (!canOperate) return;
+    if (isLockedGuard(loan.createdAt, loan.date)) return;
     setPendingConfirm({
       title: t.actions.delete,
       description: `Delete loan record for "${loan.counterparty}" (${formatMoney(loan.amount, loan.currency, db.settings.currencyDisplay)})?`,
@@ -1542,6 +1586,7 @@ export default function App() {
     const loan = db.loans.find((l) => l.id === loanId);
     if (!loan) return;
     const removedRep = loan.repayments.find((r) => r.id === repaymentId);
+    if (removedRep && isLockedGuard(removedRep.createdAt, removedRep.date)) return;
     const updatedLoan: Loan = {
       ...loan,
       repayments: loan.repayments.filter((r) => r.id !== repaymentId),
@@ -1570,6 +1615,7 @@ export default function App() {
     if (!canOperate) return;
     const existing = db.investments.find((i) => i.id === invId);
     if (!existing) return;
+    if (isLockedGuard(existing.createdAt, existing.date)) return;
     const now = new Date().toISOString();
     const updatedInv: Investment = {
       ...existing,
@@ -1639,6 +1685,7 @@ export default function App() {
 
   const handleDeleteInvestment = (inv: Investment) => {
     if (!canOperate) return;
+    if (isLockedGuard(inv.createdAt, inv.date)) return;
     setPendingConfirm({
       title: t.actions.delete,
       description: `Delete investment "${inv.name}"?`,
@@ -1661,6 +1708,7 @@ export default function App() {
     const inv = db.investments.find((i) => i.id === invId);
     if (!inv) return;
     const removedEntry = inv.entries.find((e) => e.id === entryId);
+    if (removedEntry && isLockedGuard(removedEntry.createdAt, removedEntry.date)) return;
     const updatedInv: Investment = {
       ...inv,
       entries: inv.entries.filter((e) => e.id !== entryId),
@@ -2186,6 +2234,7 @@ export default function App() {
                 onQuickAdd={handleOpenUnifiedAdd}
                 onEditTransaction={handleEditTransaction}
                 onDeleteTransaction={handleDeleteTransaction}
+                editLockEnabled={Boolean(db.settings.editLockEnabled)}
                 onNotify={notify}
               />
             )}
@@ -2262,6 +2311,7 @@ export default function App() {
                   t={t}
                   onEdit={handleEditTransaction}
                   onDelete={handleDeleteTransaction}
+                  editLockEnabled={Boolean(db.settings.editLockEnabled)}
                   onNotify={notify}
                 />
               )}
@@ -2279,6 +2329,7 @@ export default function App() {
                   onUpdateLoan={handleUpdateLoan}
                   onDeleteLoan={handleDeleteLoan}
                   onDeleteRepayment={handleDeleteRepayment}
+                  editLockEnabled={Boolean(db.settings.editLockEnabled)}
                   onNotify={notify}
                 />
               )}
@@ -2296,6 +2347,7 @@ export default function App() {
                   onUpdateInvestment={handleUpdateInvestment}
                   onDeleteInvestment={handleDeleteInvestment}
                   onDeleteEntry={handleDeleteInvestmentEntry}
+                  editLockEnabled={Boolean(db.settings.editLockEnabled)}
                   onNotify={notify}
                 />
               )}
@@ -2352,6 +2404,11 @@ export default function App() {
                   userDisplayName={userDisplayName || user?.displayName || 'User'}
                   userEmail={user?.email || ''}
                   onSendPasswordReset={() => void handleSendPasswordReset()}
+                  onVerifyAccountPassword={
+                    storageMode === 'cloud' && user?.email
+                      ? handleVerifyAccountPassword
+                      : undefined
+                  }
                   onSignOut={handleSignOut}
                 />
               )}

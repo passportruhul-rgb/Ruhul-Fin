@@ -61,7 +61,7 @@ service cloud.firestore {
 
     function isValidSettings(data, userId) {
       return data.keys().hasAll(['ownerId', 'language', 'theme', 'currencyDisplay', 'defaultCurrency', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'language', 'theme', 'currencyDisplay', 'defaultCurrency', 'overviewCurrencies', 'overviewMaxCurrencies', 'overviewHiddenAccountIds', 'overviewSummaryCurrency', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'language', 'theme', 'currencyDisplay', 'defaultCurrency', 'overviewCurrencies', 'overviewMaxCurrencies', 'overviewHiddenAccountIds', 'overviewSummaryCurrency', 'editLockEnabled', 'editLockPinHash', 'editLockPinSalt', 'updatedAt'])
         && data.ownerId == userId
         && (data.language == 'en' || data.language == 'bn')
         && (data.theme == 'light' || data.theme == 'dark')
@@ -71,6 +71,9 @@ service cloud.firestore {
         && (!('overviewMaxCurrencies' in data) || (data.overviewMaxCurrencies is number && data.overviewMaxCurrencies >= 0 && data.overviewMaxCurrencies <= 45))
         && (!('overviewHiddenAccountIds' in data) || (data.overviewHiddenAccountIds is list && data.overviewHiddenAccountIds.size() <= 100))
         && (!('overviewSummaryCurrency' in data) || isCurrency(data.overviewSummaryCurrency))
+        && (!('editLockEnabled' in data) || data.editLockEnabled is bool)
+        && (!('editLockPinHash' in data) || (data.editLockPinHash is string && data.editLockPinHash.size() <= 128))
+        && (!('editLockPinSalt' in data) || (data.editLockPinSalt is string && data.editLockPinSalt.size() <= 64))
         && data.updatedAt is timestamp;
     }
 
@@ -186,7 +189,7 @@ service cloud.firestore {
           && isValidSettings(incoming(), userId)
           && incoming().ownerId == existing().ownerId
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['language', 'theme', 'currencyDisplay', 'defaultCurrency', 'overviewCurrencies', 'overviewMaxCurrencies', 'overviewHiddenAccountIds', 'overviewSummaryCurrency', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['language', 'theme', 'currencyDisplay', 'defaultCurrency', 'overviewCurrencies', 'overviewMaxCurrencies', 'overviewHiddenAccountIds', 'overviewSummaryCurrency', 'editLockEnabled', 'editLockPinHash', 'editLockPinSalt', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(userId);
       }
 

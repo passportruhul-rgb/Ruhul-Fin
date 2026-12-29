@@ -463,6 +463,17 @@ function hydrateDatabase(parsed: Partial<FinanceDatabase>): FinanceDatabase {
       overviewSummaryCurrency: isValidCurrencyCode(parsed.settings?.overviewSummaryCurrency)
         ? parsed.settings.overviewSummaryCurrency
         : undefined,
+      editLockEnabled: Boolean(parsed.settings?.editLockEnabled),
+      editLockPinHash:
+        typeof parsed.settings?.editLockPinHash === 'string' &&
+        parsed.settings.editLockPinHash.length > 0
+          ? parsed.settings.editLockPinHash
+          : undefined,
+      editLockPinSalt:
+        typeof parsed.settings?.editLockPinSalt === 'string' &&
+        parsed.settings.editLockPinSalt.length > 0
+          ? parsed.settings.editLockPinSalt
+          : undefined,
     },
   };
 }
@@ -733,6 +744,17 @@ export function parseAndValidateBackup(jsonText: string): {
         overviewSummaryCurrency: isValidCurrencyCode(parsed.settings?.overviewSummaryCurrency)
           ? parsed.settings.overviewSummaryCurrency
           : undefined,
+        editLockEnabled: Boolean(parsed.settings?.editLockEnabled),
+        editLockPinHash:
+          typeof parsed.settings?.editLockPinHash === 'string' &&
+          parsed.settings.editLockPinHash.length > 0
+            ? parsed.settings.editLockPinHash
+            : undefined,
+        editLockPinSalt:
+          typeof parsed.settings?.editLockPinSalt === 'string' &&
+          parsed.settings.editLockPinSalt.length > 0
+            ? parsed.settings.editLockPinSalt
+            : undefined,
       },
     };
     return { valid: true, data: sanitized };

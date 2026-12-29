@@ -69,6 +69,7 @@ interface DashboardViewProps {
   onQuickAdd: (mode: UnifiedEntryMode, refId?: string) => void;
   onEditTransaction: (tx: Transaction) => void;
   onDeleteTransaction: (tx: Transaction) => void;
+  editLockEnabled?: boolean;
   onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
 
@@ -92,6 +93,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onQuickAdd,
   onEditTransaction,
   onDeleteTransaction,
+  editLockEnabled = false,
   onNotify,
 }) => {
   const pageRef = useRef<HTMLDivElement | null>(null);
@@ -965,6 +967,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   currencyDisplay={currencyDisplay}
                   onEdit={onEditTransaction}
                   onDelete={onDeleteTransaction}
+                  editLockEnabled={editLockEnabled}
                   editLabel={t.actions.edit}
                   deleteLabel={t.actions.delete}
                 />
@@ -1059,6 +1062,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       onEditTransaction(item);
                     }}
                     onDelete={onDeleteTransaction}
+                    editLockEnabled={editLockEnabled}
                     editLabel={t.actions.edit}
                     deleteLabel={t.actions.delete}
                   />
