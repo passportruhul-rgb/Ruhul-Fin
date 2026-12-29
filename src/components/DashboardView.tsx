@@ -468,13 +468,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             : 'border-neutral-100 dark:border-neutral-800';
 
           const metricLabelClass = isBdt
-            ? 'text-[10px] leading-tight text-sky-100/80 sm:text-[11px]'
+            ? 'text-[10px] leading-snug text-sky-100/80 sm:text-[11px]'
             : isPrimary
-              ? 'text-[10px] leading-tight text-emerald-100/80 sm:text-[11px]'
-              : 'text-[10px] leading-tight text-neutral-500 dark:text-neutral-400 sm:text-[11px]';
+              ? 'text-[10px] leading-snug text-emerald-100/80 sm:text-[11px]'
+              : 'text-[10px] leading-snug text-neutral-500 dark:text-neutral-400 sm:text-[11px]';
 
           return (
-            <div key={curr} className={cardClass}>
+            <div key={curr} data-export-keep-together="true" className={cardClass}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className={`text-xs font-medium leading-snug ${subTextClass}`}>

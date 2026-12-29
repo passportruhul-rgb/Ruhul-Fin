@@ -545,7 +545,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                 className="min-w-0 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]"
               >
                 {/* Card Header matching LoansView */}
-                <div className="flex flex-wrap items-start justify-between gap-3">
+                <div data-export-keep-together="true" className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-snug text-neutral-500 dark:text-neutral-400">
                       <span className="break-words">{inv.category}</span>

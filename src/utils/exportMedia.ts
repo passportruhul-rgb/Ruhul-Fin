@@ -584,17 +584,14 @@ async function captureElementPng({
         node.style.gap = '0px';
       }
 
-      // Give Bengali/English headings and notes crisp vertical line-height
+      // Give Bengali/English headings and notes crisp vertical line-height without squeezing flex siblings
       const tag = node.tagName.toLowerCase();
       if (tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4') {
-        if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
-          node.style.width = '100%';
-        }
         const computed = getComputedStyle(node);
         const currentFs = parseFloat(computed.fontSize || '13');
         const currentLh = parseFloat(computed.lineHeight || '0');
-        if (!Number.isNaN(currentFs) && currentFs > 0 && (Number.isNaN(currentLh) || currentLh < currentFs * 1.4)) {
-          node.style.lineHeight = '1.42';
+        if (!Number.isNaN(currentFs) && currentFs > 0 && (Number.isNaN(currentLh) || currentLh < currentFs * 1.46)) {
+          node.style.lineHeight = '1.46';
         }
       }
     });
@@ -1210,7 +1207,74 @@ export async function printElement({
     });
   }
 
-  const { dataUrl } = await captureElementPng({ element, isDark, title });
+  const capture = await captureElementPng({ element, isDark, title });
+  const img = new Image();
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error('Could not render image for print.'));
+    img.src = capture.dataUrl;
+  });
+
+  const pageBg = getBackgroundColor(isDark);
+  const borderColor = getBorderColor(isDark);
+  const mutedColor = getMutedColor(isDark);
+
+  // Build smart DOM-aware paginated HTML pages matching PDF output 1:1
+  const usableWidthMm = 210 - 14;
+  const pageHeightMm = 297;
+  const cssToMm = usableWidthMm / capture.wrapperCssWidth;
+  const headerStripMm = capture.headerStripHeightCss * cssToMm;
+  const page1ContentCss = (pageHeightMm - 17) / cssToMm;
+  const contPageContentCss = (pageHeightMm - (5 + headerStripMm + 3 + 11)) / cssToMm;
+  const totalContentMm = capture.totalCssHeight * cssToMm;
+
+  const pageBlocks: string[] = [];
+  if (totalContentMm <= pageHeightMm - 14) {
+    pageBlocks.push(
+      `<div class="rf-print-page"><img src="${capture.dataUrl}" alt="Ruhul Finance Statement" /></div>`
+    );
+  } else {
+    const slices = planPdfSlices(
+      capture.totalCssHeight,
+      page1ContentCss,
+      contPageContentCss,
+      capture.breakRects
+    );
+    const imgWidthPx = img.naturalWidth || 1000;
+    const imgHeightPx = img.naturalHeight || 1400;
+    const pxPerCss = imgHeightPx / Math.max(1, capture.totalCssHeight);
+    const sliceCanvas = document.createElement('canvas');
+    const sliceCtx = sliceCanvas.getContext('2d');
+
+    slices.forEach((slice, idx) => {
+      const sy = Math.max(0, Math.floor(slice.startCss * pxPerCss));
+      const sh = Math.max(1, Math.min(imgHeightPx - sy, Math.ceil((slice.endCss - slice.startCss) * pxPerCss)));
+      let sliceUrl = capture.dataUrl;
+      if (sliceCtx) {
+        sliceCanvas.width = imgWidthPx;
+        sliceCanvas.height = sh;
+        sliceCtx.fillStyle = pageBg;
+        sliceCtx.fillRect(0, 0, imgWidthPx, sh);
+        sliceCtx.drawImage(img, 0, sy, imgWidthPx, sh, 0, 0, imgWidthPx, sh);
+        sliceUrl = sliceCanvas.toDataURL('image/png');
+      }
+
+      const headerHtml =
+        idx > 0 && capture.headerStripUrl
+          ? `<img class="rf-print-header" src="${capture.headerStripUrl}" alt="" />`
+          : '';
+      pageBlocks.push(
+        `<div class="rf-print-page${idx < slices.length - 1 ? ' rf-break' : ''}">` +
+          headerHtml +
+          `<img class="rf-print-body" src="${sliceUrl}" alt="Page ${idx + 1}" />` +
+          `<div class="rf-print-footer">Ruhul Finance &nbsp;·&nbsp; Page ${idx + 1} / ${slices.length}</div>` +
+          `</div>`
+      );
+    });
+    sliceCanvas.width = 0;
+    sliceCanvas.height = 0;
+  }
+
   const iframe = document.createElement('iframe');
   iframe.setAttribute('aria-hidden', 'true');
   iframe.style.position = 'fixed';
@@ -1221,7 +1285,6 @@ export async function printElement({
   iframe.style.border = '0';
   document.body.appendChild(iframe);
 
-  const pageBg = getBackgroundColor(isDark);
   const doc = iframe.contentWindow?.document;
   if (!doc || !iframe.contentWindow) {
     iframe.remove();
@@ -1236,37 +1299,69 @@ export async function printElement({
 <meta charset="utf-8" />
 <title>${safeTitle}</title>
 <style>
-  @page { size: A4 portrait; margin: 6mm; }
+  @page { size: A4 portrait; margin: 6mm 7mm; }
   html, body {
     margin: 0;
     padding: 0;
     background: ${pageBg};
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   }
-  img {
+  .rf-print-page {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    width: 100%;
+    box-sizing: border-box;
+    background: ${pageBg};
+  }
+  .rf-break {
+    page-break-after: always;
+    break-after: page;
+  }
+  .rf-print-header {
+    display: block;
+    width: 100%;
+    height: auto;
+    margin-bottom: 3mm;
+  }
+  .rf-print-body, img {
     display: block;
     width: 100%;
     height: auto;
     max-width: 100%;
   }
+  .rf-print-footer {
+    margin-top: 3mm;
+    padding-top: 1.5mm;
+    border-top: 0.5pt solid ${borderColor};
+    text-align: center;
+    font-size: 8pt;
+    color: ${mutedColor};
+  }
 </style>
 </head>
 <body>
-  <img id="rf-print-img" alt="Ruhul Finance Statement" src="${dataUrl}" />
+  ${pageBlocks.join('\n')}
 </body>
 </html>`);
   doc.close();
 
-  const img = doc.getElementById('rf-print-img') as HTMLImageElement | null;
-  await new Promise<void>((resolve) => {
-    if (!img || img.complete) {
-      resolve();
-      return;
-    }
-    img.onload = () => resolve();
-    img.onerror = () => resolve();
-  });
+  const imgs = Array.from(doc.querySelectorAll('img'));
+  await Promise.all(
+    imgs.map(
+      (el) =>
+        new Promise<void>((resolve) => {
+          if (el.complete) {
+            resolve();
+            return;
+          }
+          el.onload = () => resolve();
+          el.onerror = () => resolve();
+        })
+    )
+  );
 
   window.setTimeout(() => {
     try {

@@ -264,21 +264,27 @@ function BdtPie3DChart({
             data-export-keep-together="true"
             className="flex items-center justify-between gap-3 rounded-xl border border-neutral-100 bg-neutral-50/70 px-3.5 py-2.5 dark:border-neutral-800 dark:bg-[#0D1612]"
           >
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <span
                 className="h-3.5 w-3.5 shrink-0 rounded-sm shadow-xs"
                 style={{ backgroundColor: s.color }}
               />
-              <div className="min-w-0">
-                <p className="truncate text-sm font-semibold text-neutral-800 dark:text-neutral-100">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="break-words text-sm font-semibold leading-relaxed text-neutral-800 dark:text-neutral-100">
                   {s.label}
-                </p>
-                <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                </span>
+                <span
+                  className="inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 font-mono text-[11px] font-bold leading-none tabular-nums"
+                  style={{
+                    backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)',
+                    color: s.color,
+                  }}
+                >
                   {s.pct}%
-                </p>
+                </span>
               </div>
             </div>
-            <p className="shrink-0 whitespace-nowrap font-mono text-sm font-bold tabular-nums text-neutral-900 dark:text-neutral-50">
+            <p className="shrink-0 whitespace-nowrap font-mono text-sm font-bold leading-normal tabular-nums text-neutral-900 dark:text-neutral-50">
               {formatMoney(s.value, 'BDT', currencyDisplay)}
             </p>
           </div>
@@ -286,12 +292,12 @@ function BdtPie3DChart({
 
         <div
           data-export-keep-together="true"
-          className="flex items-center justify-between gap-3 border-t border-neutral-200 px-3.5 pt-2.5 dark:border-neutral-800"
+          className="flex items-center justify-between gap-3 border-t border-neutral-200 px-3.5 pt-3 dark:border-neutral-800"
         >
-          <span className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
+          <span className="break-words text-xs font-semibold leading-relaxed text-neutral-600 dark:text-neutral-300">
             {language === 'bn' ? 'মোট BDT আউটফ্লো' : 'Total BDT Outflow'}
           </span>
-          <span className="whitespace-nowrap font-mono text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+          <span className="shrink-0 whitespace-nowrap font-mono text-sm font-bold leading-normal tabular-nums text-emerald-700 dark:text-emerald-400">
             {formatMoney(total, 'BDT', currencyDisplay)}
           </span>
         </div>
