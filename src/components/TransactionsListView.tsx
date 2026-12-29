@@ -30,6 +30,7 @@ import { ExportMediaButtons } from './ExportMediaButtons';
 import { getActiveCurrencies } from '../utils/currencies';
 import {
   CategoryMultiPicker,
+  getCategoryDisplayName,
   SelectedCategoryChips,
   SPECIAL_CAT_REMITTANCE,
   SPECIAL_CAT_UNCATEGORIZED,
@@ -528,6 +529,15 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
     return out;
   }, [categoryIds, filtered, accounts, language]);
 
+  const selectedCategoryFileLabel = useMemo(() => {
+    if (categoryIds.length === 0) return '';
+    const names = categoryIds
+      .slice(0, 2)
+      .map((id) => getCategoryDisplayName(id, categories, language));
+    const suffix = categoryIds.length > 2 ? `+${categoryIds.length - 2}` : '';
+    return `${names.join('-')}${suffix}`;
+  }, [categoryIds, categories, language]);
+
   const handleExportCsv = () => {
     const startedAt = getDownloadTimestamp();
     const csv = exportTransactionsCsv(filtered, accounts, categories);
@@ -549,8 +559,8 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
         <div data-export-ignore="true" className="flex flex-wrap items-center gap-2">
           <ExportMediaButtons
             targetRef={pageRef}
-            filenameBase="ruhul-finance-transactions"
-            title={t.transactions.title}
+            filenameBase={selectedCategoryFileLabel || (language === 'bn' ? 'লেনদেন' : 'transactions')}
+            title={selectedCategoryFileLabel ? `${t.transactions.title} · ${selectedCategoryFileLabel}` : t.transactions.title}
             isDark={isDark}
             isBengali={language === 'bn'}
             onNotify={onNotify}
@@ -1174,6 +1184,7 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
                       {accountBreakdownByCurrency[curr].map((row) => (
                         <div
                           key={row.accountId}
+                          data-export-row="true"
                           className="flex flex-wrap items-center justify-between gap-2"
                         >
                           <span className="min-w-0 truncate text-neutral-700 dark:text-neutral-300">
@@ -1214,11 +1225,13 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
           </p>
           <ExportMediaButtons
             targetRef={listRef}
-            filenameBase="ruhul-finance-filtered-transactions"
+            filenameBase={selectedCategoryFileLabel || (language === 'bn' ? 'লেনদেন-তালিকা' : 'transactions-list')}
             title={
-              language === 'bn'
-                ? `লেনদেন তালিকা (${filtered.length} টি)`
-                : `Transactions List (${filtered.length})`
+              selectedCategoryFileLabel
+                ? `${selectedCategoryFileLabel} (${filtered.length})`
+                : language === 'bn'
+                  ? `লেনদেন তালিকা (${filtered.length} টি)`
+                  : `Transactions List (${filtered.length})`
             }
             isDark={isDark}
             isBengali={language === 'bn'}

@@ -141,7 +141,10 @@ export const TransactionRow: React.FC<TransactionRowProps> = React.memo(({
         : 'Expense';
 
   return (
-    <div className="group flex min-h-[64px] items-start justify-between gap-3 border-b border-neutral-100 py-3.5 last:border-b-0 sm:items-center dark:border-neutral-800/80">
+    <div
+      data-export-row="true"
+      className="group flex min-h-[64px] items-start justify-between gap-3 border-b border-neutral-100 py-3.5 last:border-b-0 sm:items-center dark:border-neutral-800/80"
+    >
       <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center sm:gap-3.5">
         <div
           className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${iconWrap}`}

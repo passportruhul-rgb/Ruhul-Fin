@@ -11,7 +11,7 @@ import {
   shareSavedResult,
   triggerBlobDownload,
 } from '../utils/exportMedia';
-import { getDownloadTimestamp } from '../utils/finance';
+import { getExportDateTimeStamp } from '../utils/finance';
 
 interface ExportMediaButtonsProps {
   targetRef?: React.RefObject<HTMLElement | null>;
@@ -59,10 +59,18 @@ export const ExportMediaButtons: React.FC<ExportMediaButtonsProps> = ({
   const handleImage = async () => {
     if (busy) return;
     setBusy('image');
-    const startedAt = getDownloadTimestamp();
+    const startedAt = getExportDateTimeStamp();
     try {
       const el = await resolveElement();
-      if (!el) return;
+      if (!el) {
+        onNotify(
+          isBengali
+            ? 'এই অংশটি এখন পাওয়া যায়নি। পেজটি খুলে আবার চেষ্টা করুন।'
+            : 'Could not find this section to export. Please try again.',
+          'error'
+        );
+        return;
+      }
       const result = await exportElementAsImage({
         element: el,
         filename: `${filenameBase}-${startedAt}.png`,
@@ -92,10 +100,18 @@ export const ExportMediaButtons: React.FC<ExportMediaButtonsProps> = ({
   const handlePdf = async () => {
     if (busy) return;
     setBusy('pdf');
-    const startedAt = getDownloadTimestamp();
+    const startedAt = getExportDateTimeStamp();
     try {
       const el = await resolveElement();
-      if (!el) return;
+      if (!el) {
+        onNotify(
+          isBengali
+            ? 'এই অংশটি এখন পাওয়া যায়নি। পেজটি খুলে আবার চেষ্টা করুন।'
+            : 'Could not find this section to export. Please try again.',
+          'error'
+        );
+        return;
+      }
       const result = await exportElementAsPdf({
         element: el,
         filename: `${filenameBase}-${startedAt}.pdf`,
@@ -125,10 +141,18 @@ export const ExportMediaButtons: React.FC<ExportMediaButtonsProps> = ({
   const handlePrint = async () => {
     if (busy) return;
     setBusy('print');
-    const startedAt = getDownloadTimestamp();
+    const startedAt = getExportDateTimeStamp();
     try {
       const el = await resolveElement();
-      if (!el) return;
+      if (!el) {
+        onNotify(
+          isBengali
+            ? 'এই অংশটি এখন পাওয়া যায়নি। পেজটি খুলে আবার চেষ্টা করুন।'
+            : 'Could not find this section to export. Please try again.',
+          'error'
+        );
+        return;
+      }
       const result = await printElement({
         element: el,
         filename: `${filenameBase}-${startedAt}.pdf`,
@@ -160,10 +184,18 @@ export const ExportMediaButtons: React.FC<ExportMediaButtonsProps> = ({
   const handleShare = async () => {
     if (busy) return;
     setBusy('share');
-    const startedAt = getDownloadTimestamp();
+    const startedAt = getExportDateTimeStamp();
     try {
       const el = await resolveElement();
-      if (!el) return;
+      if (!el) {
+        onNotify(
+          isBengali
+            ? 'এই অংশটি এখন পাওয়া যায়নি। পেজটি খুলে আবার চেষ্টা করুন।'
+            : 'Could not find this section to export. Please try again.',
+          'error'
+        );
+        return;
+      }
       const shared = await shareElementAsImage({
         element: el,
         filename: `${filenameBase}-${startedAt}.png`,

@@ -859,6 +859,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       return (
                         <button
                           key={acc.id}
+                          data-export-row="true"
                           type="button"
                           onClick={() => setSelectedAccountId(acc.id)}
                           className="flex min-h-[54px] w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:bg-neutral-50/80 dark:hover:bg-white/[0.02]"

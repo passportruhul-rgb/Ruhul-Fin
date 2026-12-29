@@ -614,6 +614,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     onOpenInTransactions?.();
   };
 
+  const selectedCategoryFileLabel = useMemo(() => {
+    if (selectedCategoryIds.length === 0) return '';
+    const names = selectedCategoryIds
+      .slice(0, 2)
+      .map((id) => getCategoryDisplayName(id, categories, language));
+    const suffix = selectedCategoryIds.length > 2 ? `+${selectedCategoryIds.length - 2}` : '';
+    return `${names.join('-')}${suffix}`;
+  }, [selectedCategoryIds, categories, language]);
+
   const years = useMemo(() => {
     const current = new Date().getFullYear();
     const set = new Set<string>([String(current), String(current - 1)]);
@@ -640,8 +649,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
         <ExportMediaButtons
           targetRef={pageRef}
-          filenameBase={`ruhul-finance-report-${periodMode}-${periodFileSlug}`}
-          title={`${t.reports.title} · ${periodDisplayLabel}`}
+          filenameBase={selectedCategoryFileLabel || (isBn ? 'রিপোর্ট' : `report-${periodMode}`)}
+          title={selectedCategoryFileLabel ? `${selectedCategoryFileLabel} · ${periodDisplayLabel}` : `${t.reports.title} · ${periodDisplayLabel}`}
           isDark={isDark}
           isBengali={language === 'bn'}
           onNotify={onNotify}
@@ -769,8 +778,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </p>
           <ExportMediaButtons
             targetRef={summaryRef}
-            filenameBase={`ruhul-finance-summary-${periodFileSlug}`}
-            title={`${language === 'bn' ? 'সারসংক্ষেপ' : 'Summary'} · ${periodDisplayLabel}`}
+            filenameBase={selectedCategoryFileLabel || (isBn ? 'সারসংক্ষেপ' : 'summary')}
+            title={selectedCategoryFileLabel ? `${selectedCategoryFileLabel} · ${periodDisplayLabel}` : `${language === 'bn' ? 'সারসংক্ষেপ' : 'Summary'} · ${periodDisplayLabel}`}
             isDark={isDark}
             isBengali={language === 'bn'}
             compact
@@ -1084,7 +1093,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </div>
                   <ExportMediaButtons
                     getTargetElement={() => categoryCardRefs.current[curr] ?? null}
-                    filenameBase={`ruhul-finance-${catBreakdownType}-categories-${curr}-${periodFileSlug}`}
+                    filenameBase={
+                      selectedCategoryFileLabel
+                        ? `${selectedCategoryFileLabel}-${curr}`
+                        : `${catBreakdownType === 'expense' ? (isBn ? 'ব্যয়-ক্যাটাগরি' : 'expense-categories') : isBn ? 'আয়-ক্যাটাগরি' : 'income-categories'}-${curr}`
+                    }
                     title={`${
                       catBreakdownType === 'expense'
                         ? t.reports.categoryExpenses
@@ -1151,6 +1164,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     {items.map((item) => (
                       <button
                         key={item.id}
+                        data-export-row="true"
                         type="button"
                         onClick={() =>
                           setDrilldownTarget({
@@ -1233,7 +1247,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     {accounts
                       .filter((a) => a.currency === curr)
                       .map((acc) => (
-                        <div key={acc.id} className="flex items-start justify-between gap-3 py-2.5 text-sm">
+                        <div key={acc.id} data-export-row="true" className="flex items-start justify-between gap-3 py-2.5 text-sm">
                           <span className="min-w-0 flex-1 break-words font-medium leading-snug text-neutral-800 dark:text-neutral-200">
                             {acc.name}
                           </span>
@@ -1352,6 +1366,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         {drilldownDetails.byBank.map((bank) => (
                           <div
                             key={bank.accountId}
+                            data-export-row="true"
                             className="flex items-center justify-between gap-2 text-xs"
                           >
                             <span className="min-w-0 truncate font-medium text-neutral-700 dark:text-neutral-200">
@@ -1400,6 +1415,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                           return (
                             <div
                               key={tx.id}
+                              data-export-row="true"
                               className="flex items-start justify-between gap-3 py-2.5 text-xs"
                             >
                               <div className="min-w-0 flex-1 space-y-0.5">
@@ -1442,7 +1458,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100 px-5 py-3 dark:border-neutral-800">
                 <ExportMediaButtons
                   targetRef={drilldownRef}
-                  filenameBase={`ruhul-finance-cat-${sanitizeFilenamePart(drilldownTarget.categoryName)}-${drilldownTarget.currency}-${periodFileSlug}`}
+                  filenameBase={`${sanitizeFilenamePart(drilldownTarget.categoryName)}-${drilldownTarget.currency}`}
                   title={`${drilldownTarget.categoryName} (${drilldownTarget.currency}) · ${periodDisplayLabel}`}
                   isDark={isDark}
                   isBengali={isBn}

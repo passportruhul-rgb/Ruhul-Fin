@@ -513,7 +513,7 @@ export const LoansView: React.FC<LoansViewProps> = ({
                       onBeforeCapture={async () => {
                         if (expandedId !== loan.id) {
                           setExpandedId(loan.id);
-                          await new Promise((r) => window.setTimeout(r, 40));
+                          await new Promise((r) => window.setTimeout(r, 100));
                         }
                       }}
                       onNotify={onNotify}
@@ -569,7 +569,7 @@ export const LoansView: React.FC<LoansViewProps> = ({
                         const accLabel = accountNameById.get(tx.accountId) ?? 'Account';
                         const isTaken = tx.refAction === 'loan_taken';
                         return (
-                          <div key={tx.id} className="flex items-start justify-between gap-3 py-3 text-sm">
+                          <div key={tx.id} data-export-row="true" className="flex items-start justify-between gap-3 py-3 text-sm">
                             <div className="min-w-0 flex-1">
                               <p
                                 className={`text-xs font-semibold leading-snug ${
@@ -610,7 +610,7 @@ export const LoansView: React.FC<LoansViewProps> = ({
                         .map((rep) => {
                           const accName = rep.accountId ? accountNameById.get(rep.accountId) : undefined;
                           return (
-                            <div key={rep.id} className="flex items-start justify-between gap-3 py-3 text-sm">
+                            <div key={rep.id} data-export-row="true" className="flex items-start justify-between gap-3 py-3 text-sm">
                               <div className="min-w-0 flex-1">
                                 <p className="text-xs font-semibold leading-snug text-emerald-700 dark:text-emerald-400">
                                   {isBn ? 'পরিশোধ' : 'Repayment'} ·{' '}

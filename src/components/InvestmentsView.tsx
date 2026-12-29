@@ -710,7 +710,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                       onBeforeCapture={async () => {
                         if (expandedId !== inv.id) {
                           setExpandedId(inv.id);
-                          await new Promise((r) => window.setTimeout(r, 40));
+                          await new Promise((r) => window.setTimeout(r, 100));
                         }
                       }}
                       onNotify={onNotify}
@@ -764,7 +764,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                       .map((tx) => {
                         const accName = accountNameById.get(tx.accountId) ?? 'Account';
                         return (
-                          <div key={tx.id} className="flex items-start justify-between gap-3 py-3">
+                          <div key={tx.id} data-export-row="true" className="flex items-start justify-between gap-3 py-3">
                             <div className="min-w-0 flex-1">
                               <p className="text-xs font-semibold leading-snug text-neutral-800 dark:text-neutral-200">
                                 {isBn ? 'মূলধন বিনিয়োগ' : 'Capital Invested'} ·{' '}
@@ -808,7 +808,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                               : 'text-sky-700 dark:text-sky-400';
 
                           return (
-                            <div key={entry.id} className="flex items-start justify-between gap-3 py-3">
+                            <div key={entry.id} data-export-row="true" className="flex items-start justify-between gap-3 py-3">
                               <div className="min-w-0 flex-1">
                                 <p className={`text-xs font-semibold leading-snug ${color}`}>
                                   {label} ·{' '}
