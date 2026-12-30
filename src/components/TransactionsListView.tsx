@@ -17,6 +17,7 @@ import {
   TransactionSubFilter,
 } from '../db/repository';
 import {
+  computeAllAccountBalances,
   downloadTextFile,
   exportTransactionsCsv,
   formatMoney,
@@ -24,6 +25,7 @@ import {
   getDownloadTimestamp,
   isRemittanceTx,
   isVatFeeTx,
+  roundMoney,
 } from '../utils/finance';
 import { TransactionRow } from './TransactionRow';
 import { ExportMediaButtons } from './ExportMediaButtons';
@@ -377,6 +379,11 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
     [accounts, transactions]
   );
 
+  const exactAccountBalances = useMemo(
+    () => computeAllAccountBalances(accounts, transactions),
+    [accounts, transactions]
+  );
+
   // Separate per-currency flow breakdown (never combines currencies; every sub-bucket sums to its total)
   const totals = useMemo(() => {
     interface CurrencyFlowBreakdown {
@@ -436,10 +443,12 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
       const b = result[tx.currency];
 
       if (tx.type === 'transfer') {
-        b.transfer += tx.amount;
+        if (tx.toAccountId && tx.accountId === tx.toAccountId) continue;
+        const safeAmt = Number.isFinite(tx.amount) ? tx.amount : 0;
+        b.transfer += safeAmt;
         if (accountFilter !== 'all') {
-          if (tx.accountId === accountFilter) b.transferOut += tx.amount;
-          if (tx.toAccountId === accountFilter) b.transferIn += tx.amount;
+          if (tx.accountId === accountFilter) b.transferOut += safeAmt;
+          if (tx.toAccountId === accountFilter) b.transferIn += safeAmt;
         }
         if (tx.notes && (accountFilter === 'all' || tx.accountId === accountFilter)) {
           const match = tx.notes.match(feeRe);
@@ -454,28 +463,36 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
       }
 
       if (tx.noAccountImpact) {
-        if (tx.refAction === 'inv_loss') b.paperLoss += tx.amount;
+        if (tx.refAction === 'inv_loss') b.paperLoss += Number.isFinite(tx.amount) ? tx.amount : 0;
         continue;
       }
 
+      const safeAmt = Number.isFinite(tx.amount) ? tx.amount : 0;
       if (tx.type === 'income') {
-        b.totalIn += tx.amount;
-        if (tx.refAction === 'loan_taken') b.loanTaken += tx.amount;
-        else if (tx.refAction === 'loan_repay_received') b.loanRepayReceived += tx.amount;
-        else if (tx.refAction === 'inv_return') b.invReturn += tx.amount;
-        else if (tx.refAction === 'inv_profit') b.invProfit += tx.amount;
-        else if (isRemittanceTx(tx, categoryMap)) b.remittanceIn += tx.amount;
-        else b.actualIncome += tx.amount;
+        b.totalIn += safeAmt;
+        if (tx.refAction === 'loan_taken') b.loanTaken += safeAmt;
+        else if (tx.refAction === 'loan_repay_received') b.loanRepayReceived += safeAmt;
+        else if (tx.refAction === 'inv_return') b.invReturn += safeAmt;
+        else if (tx.refAction === 'inv_profit') b.invProfit += safeAmt;
+        else if (isRemittanceTx(tx, categoryMap)) b.remittanceIn += safeAmt;
+        else b.actualIncome += safeAmt;
       } else if (tx.type === 'expense') {
-        b.totalOut += tx.amount;
-        if (tx.refAction === 'loan_repay_paid') b.loanRepayPaid += tx.amount;
-        else if (tx.refAction === 'loan_given') b.loanGiven += tx.amount;
-        else if (tx.refAction === 'inv_principal') b.invPrincipal += tx.amount;
-        else if (tx.refAction === 'inv_loss') b.invLoss += tx.amount;
-        else if (isRemittanceTx(tx, categoryMap)) b.remittanceOut += tx.amount;
-        else if (isVatFeeTx(tx, categoryMap)) b.vatFee += tx.amount;
-        else b.actualExpense += tx.amount;
+        b.totalOut += safeAmt;
+        if (tx.refAction === 'loan_repay_paid') b.loanRepayPaid += safeAmt;
+        else if (tx.refAction === 'loan_given') b.loanGiven += safeAmt;
+        else if (tx.refAction === 'inv_principal') b.invPrincipal += safeAmt;
+        else if (tx.refAction === 'inv_loss') b.invLoss += safeAmt;
+        else if (isRemittanceTx(tx, categoryMap)) b.remittanceOut += safeAmt;
+        else if (isVatFeeTx(tx, categoryMap)) b.vatFee += safeAmt;
+        else b.actualExpense += safeAmt;
       }
+    }
+
+    for (const currKey of Object.keys(result)) {
+      const b = result[currKey];
+      (Object.keys(b) as Array<keyof CurrencyFlowBreakdown>).forEach((k) => {
+        b[k] = roundMoney(b[k]);
+      });
     }
     return result;
   }, [filtered, accountFilter, categoryMap]);
@@ -811,11 +828,14 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
             : undefined;
           const selectedAccName = selectedAcc?.name;
 
-          const netReal = item.totalIn - item.totalOut;
-          const netTransfer = item.transferIn - item.transferOut;
-          const netWithTransfer = item.totalIn + item.transferIn - (item.totalOut + item.transferOut);
+          const netReal = roundMoney(item.totalIn - item.totalOut);
+          const netTransfer = roundMoney(item.transferIn - item.transferOut);
+          const netWithTransfer = roundMoney(
+            item.totalIn + item.transferIn - (item.totalOut + item.transferOut)
+          );
 
-          // Show exact reconciled balance (including opening balance) for both single account and all accounts when viewing all time with no extra filter
+          // Show exact reconciled balance sourced directly from computeAllAccountBalances
+          // so History, Home, and Reports always agree 100% for every existing or new bank/wallet
           const canShowReconciledBalance =
             typeFilter === 'all' &&
             subFilter === 'all' &&
@@ -826,14 +846,28 @@ export const TransactionsListView: React.FC<TransactionsListViewProps> = ({
               ? selectedAcc !== undefined && selectedAcc.currency === curr
               : accounts.some((a) => a.currency === curr));
           const openingBal = canShowReconciledBalance
-            ? isSpecificAccount
-              ? selectedAcc?.openingBalance ?? 0
-              : accounts
-                  .filter((a) => a.currency === curr)
-                  .reduce((sum, a) => sum + (a.openingBalance || 0), 0)
+            ? roundMoney(
+                isSpecificAccount
+                  ? Number.isFinite(selectedAcc?.openingBalance)
+                    ? selectedAcc!.openingBalance
+                    : 0
+                  : accounts
+                      .filter((a) => a.currency === curr)
+                      .reduce(
+                        (sum, a) => sum + (Number.isFinite(a.openingBalance) ? a.openingBalance : 0),
+                        0
+                      )
+              )
             : 0;
-          const reconciledBalance =
-            openingBal + (isSpecificAccount ? netWithTransfer : netReal);
+          const reconciledBalance = canShowReconciledBalance
+            ? roundMoney(
+                isSpecificAccount && selectedAcc
+                  ? exactAccountBalances[selectedAcc.id] ?? 0
+                  : accounts
+                      .filter((a) => a.currency === curr)
+                      .reduce((sum, a) => sum + (exactAccountBalances[a.id] ?? 0), 0)
+              )
+            : 0;
 
           const incomeRows = [
             { label: isBn ? 'প্রকৃত আয়' : 'Actual Income', value: item.actualIncome },

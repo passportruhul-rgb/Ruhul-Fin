@@ -96,6 +96,7 @@ import {
   getDownloadTimestamp,
   isRemittanceCategoryName,
   isVatFeeTx,
+  roundMoney,
 } from './utils/finance';
 import { getEditLockMessage, isEditLockedForRecord } from './utils/editLock';
 import { getActiveCurrencies, resolveVisibleOverviewCurrencies } from './utils/currencies';
@@ -1380,10 +1381,19 @@ export default function App() {
     editingId?: string
   ) => {
     if (!canOperate) return;
+    const safeOpening = Number.isFinite(payload.openingBalance)
+      ? roundMoney(payload.openingBalance)
+      : 0;
     if (editingId) {
       const existing = db.accounts.find((a) => a.id === editingId);
       if (!existing) return;
-      const updated: Account = { ...existing, ...payload };
+      const hasLinkedTx = (transactionCountByAccount[editingId] ?? 0) > 0;
+      const updated: Account = {
+        ...existing,
+        ...payload,
+        currency: hasLinkedTx ? existing.currency : payload.currency,
+        openingBalance: safeOpening,
+      };
       setDb((prev) => ({
         ...prev,
         accounts: prev.accounts.map((acc) => (acc.id === editingId ? updated : acc)),
@@ -1392,6 +1402,7 @@ export default function App() {
     } else {
       const created: Account = {
         ...payload,
+        openingBalance: safeOpening,
         id: generateId('acc'),
         createdAt: new Date().toISOString(),
       };

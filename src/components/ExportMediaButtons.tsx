@@ -22,6 +22,7 @@ interface ExportMediaButtonsProps {
   isBengali?: boolean;
   compact?: boolean;
   onBeforeCapture?: () => Promise<void> | void;
+  onAfterCapture?: () => void;
   onNotify: (msg: string, tone: 'success' | 'error' | 'info') => void;
 }
 
@@ -34,6 +35,7 @@ export const ExportMediaButtons: React.FC<ExportMediaButtonsProps> = ({
   isBengali = false,
   compact = false,
   onBeforeCapture,
+  onAfterCapture,
   onNotify,
 }) => {
   const [busy, setBusy] = useState<'image' | 'pdf' | 'print' | 'share' | null>(null);
@@ -93,6 +95,7 @@ export const ExportMediaButtons: React.FC<ExportMediaButtonsProps> = ({
         'error'
       );
     } finally {
+      onAfterCapture?.();
       setBusy(null);
     }
   };
@@ -134,6 +137,7 @@ export const ExportMediaButtons: React.FC<ExportMediaButtonsProps> = ({
         'error'
       );
     } finally {
+      onAfterCapture?.();
       setBusy(null);
     }
   };
@@ -177,6 +181,7 @@ export const ExportMediaButtons: React.FC<ExportMediaButtonsProps> = ({
         'error'
       );
     } finally {
+      onAfterCapture?.();
       setBusy(null);
     }
   };
@@ -209,6 +214,7 @@ export const ExportMediaButtons: React.FC<ExportMediaButtonsProps> = ({
       if (err instanceof Error && err.name === 'AbortError') return;
       onNotify(isBengali ? 'শেয়ার করা যায়নি।' : 'Could not share image.', 'error');
     } finally {
+      onAfterCapture?.();
       setBusy(null);
     }
   };

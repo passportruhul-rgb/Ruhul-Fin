@@ -93,20 +93,29 @@ export function isTxCountedAsExpense(tx: Transaction): boolean {
   return tx.refAction === 'inv_loss';
 }
 
+export function roundMoney(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const rounded = Math.round((value + Number.EPSILON) * 1_000_000) / 1_000_000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
 export function computeAccountBalance(account: Account, transactions: Transaction[]): number {
-  let balance = account.openingBalance;
+  let balance = Number.isFinite(account.openingBalance) ? account.openingBalance : 0;
   for (const tx of transactions) {
     if (tx.currency !== account.currency || tx.noAccountImpact) continue;
+    const amount = Number.isFinite(tx.amount) ? tx.amount : 0;
+    if (amount === 0) continue;
     if (tx.type === 'income' && tx.accountId === account.id) {
-      balance += tx.amount;
+      balance += amount;
     } else if (tx.type === 'expense' && tx.accountId === account.id) {
-      balance -= tx.amount;
+      balance -= amount;
     } else if (tx.type === 'transfer') {
-      if (tx.accountId === account.id) balance -= tx.amount;
-      if (tx.toAccountId === account.id) balance += tx.amount;
+      if (tx.toAccountId && tx.accountId === tx.toAccountId) continue;
+      if (tx.accountId === account.id) balance -= amount;
+      if (tx.toAccountId === account.id) balance += amount;
     }
   }
-  return balance;
+  return roundMoney(balance);
 }
 
 export function computeAllAccountBalances(
@@ -114,25 +123,36 @@ export function computeAllAccountBalances(
   transactions: Transaction[]
 ): Record<string, number> {
   const balances: Record<string, number> = {};
+  const accountCurrencyById = new Map<string, Currency>();
   for (const acc of accounts) {
-    balances[acc.id] = acc.openingBalance;
+    balances[acc.id] = Number.isFinite(acc.openingBalance) ? acc.openingBalance : 0;
+    accountCurrencyById.set(acc.id, acc.currency);
   }
   for (const tx of transactions) {
     if (tx.noAccountImpact) continue;
+    const amount = Number.isFinite(tx.amount) ? tx.amount : 0;
+    if (amount === 0) continue;
+    const fromCurr = accountCurrencyById.get(tx.accountId);
     if (tx.type === 'income') {
-      if (tx.accountId in balances) balances[tx.accountId] += tx.amount;
+      if (fromCurr === tx.currency) balances[tx.accountId] += amount;
     } else if (tx.type === 'expense') {
-      if (tx.accountId in balances) balances[tx.accountId] -= tx.amount;
+      if (fromCurr === tx.currency) balances[tx.accountId] -= amount;
     } else if (tx.type === 'transfer') {
-      if (tx.accountId in balances) balances[tx.accountId] -= tx.amount;
-      if (tx.toAccountId && tx.toAccountId in balances) balances[tx.toAccountId] += tx.amount;
+      if (tx.toAccountId && tx.accountId === tx.toAccountId) continue;
+      if (fromCurr === tx.currency) balances[tx.accountId] -= amount;
+      if (tx.toAccountId && accountCurrencyById.get(tx.toAccountId) === tx.currency) {
+        balances[tx.toAccountId] += amount;
+      }
     }
+  }
+  for (const id of Object.keys(balances)) {
+    balances[id] = roundMoney(balances[id]);
   }
   return balances;
 }
 
 /**
- * Strictly computes independent summaries for SAR or BDT.
+ * Strictly computes independent summaries for each currency.
  * Never combines different currencies.
  */
 export function computeCurrencySummary(
@@ -142,26 +162,31 @@ export function computeCurrencySummary(
   periodPrefix?: string // e.g. '2026-12' for month, '2026' for year, or omit for all-time
 ): CurrencySummary {
   const balances = computeAllAccountBalances(accounts, transactions);
-  const balance = accounts
-    .filter((a) => a.currency === currency)
-    .reduce((sum, a) => sum + (balances[a.id] ?? 0), 0);
+  const balance = roundMoney(
+    accounts
+      .filter((a) => a.currency === currency)
+      .reduce((sum, a) => sum + (balances[a.id] ?? 0), 0)
+  );
 
   let income = 0;
   let expenses = 0;
   for (const tx of transactions) {
     if (tx.currency !== currency) continue;
     if (periodPrefix && !tx.date.startsWith(periodPrefix)) continue;
-    if (isTxCountedAsIncome(tx)) income += tx.amount;
-    else if (isTxCountedAsExpense(tx)) expenses += tx.amount;
+    const amount = Number.isFinite(tx.amount) ? tx.amount : 0;
+    if (isTxCountedAsIncome(tx)) income += amount;
+    else if (isTxCountedAsExpense(tx)) expenses += amount;
     // Transfers, loan principals/repayments, and investment principals/returns are excluded from income/expense.
   }
 
+  const safeIncome = roundMoney(income);
+  const safeExpenses = roundMoney(expenses);
   return {
     currency,
     balance,
-    income,
-    expenses,
-    savings: income - expenses,
+    income: safeIncome,
+    expenses: safeExpenses,
+    savings: roundMoney(safeIncome - safeExpenses),
   };
 }
 
@@ -208,9 +233,11 @@ export function computeCurrencyBreakdown(
   const balances = precomputedBalances ?? computeAllAccountBalances(accounts, transactions);
   const catMap = categoryMap ?? new Map(categories.map((c) => [c.id, c.name]));
 
-  const balance = accounts
-    .filter((a) => a.currency === currency)
-    .reduce((sum, a) => sum + (balances[a.id] ?? 0), 0);
+  const balance = roundMoney(
+    accounts
+      .filter((a) => a.currency === currency)
+      .reduce((sum, a) => sum + (balances[a.id] ?? 0), 0)
+  );
 
   let income = 0;
   let expense = 0;
@@ -223,24 +250,34 @@ export function computeCurrencyBreakdown(
     if (tx.currency !== currency) continue;
     if (tx.type === 'transfer') continue; // Same-currency transfers never count in overview/reports
     if (periodPrefix && !tx.date.startsWith(periodPrefix)) continue;
+    const amount = Number.isFinite(tx.amount) ? tx.amount : 0;
 
     if (isTxCountedAsIncome(tx)) {
-      income += tx.amount;
+      income += amount;
     } else if (tx.refAction === 'loan_repay_paid') {
-      loanRepaid += tx.amount;
+      loanRepaid += amount;
     } else if (tx.refAction === 'inv_principal') {
-      invested += tx.amount;
+      invested += amount;
     } else if (isTxCountedAsExpense(tx)) {
-      expense += tx.amount;
+      expense += amount;
       if (isRemittanceTx(tx, catMap)) {
-        remittance += tx.amount;
+        remittance += amount;
       } else {
-        localExpense += tx.amount;
+        localExpense += amount;
       }
     }
   }
 
-  return { currency, balance, income, expense, localExpense, remittance, loanRepaid, invested };
+  return {
+    currency,
+    balance,
+    income: roundMoney(income),
+    expense: roundMoney(expense),
+    localExpense: roundMoney(localExpense),
+    remittance: roundMoney(remittance),
+    loanRepaid: roundMoney(loanRepaid),
+    invested: roundMoney(invested),
+  };
 }
 
 export function computeLoanMetrics(loan: Loan): {

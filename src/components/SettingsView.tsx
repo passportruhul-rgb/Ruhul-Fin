@@ -10,12 +10,16 @@ import {
   Eye,
   EyeOff,
   Folder,
+  HardDrive,
+  Info,
   KeyRound,
+  Landmark,
   Lock,
   LogOut,
   Mail,
   MapPin,
   Moon,
+  Palette,
   Pencil,
   Phone,
   Plus,
@@ -25,6 +29,7 @@ import {
   ShieldCheck,
   Smartphone,
   Sun,
+  Tags,
   Trash2,
   Unlock,
   Upload,
@@ -578,17 +583,143 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const isCurrentCatSectionHidden =
     catTab === 'expense' ? hiddenSections.expenseCategories : hiddenSections.incomeCategories;
 
+  const scrollToSettingsSection = (id: string) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const quickNavItems = [
+    {
+      id: 'settings-group-account',
+      icon: Cloud,
+      label: isBn ? 'অ্যাকাউন্ট' : 'Account',
+      hint: storageMode === 'offline' ? (isBn ? 'অফলাইন' : 'Offline') : isBn ? 'ক্লাউড' : 'Cloud',
+    },
+    {
+      id: 'settings-group-display',
+      icon: Palette,
+      label: isBn ? 'ভাষা ও ভিউ' : 'Display',
+      hint: isBn ? 'থিম ও মুদ্রা' : 'Theme & View',
+    },
+    {
+      id: 'settings-group-security',
+      icon: ShieldCheck,
+      label: isBn ? 'নিরাপত্তা' : 'Security',
+      hint: allowEditAnytime ? (isBn ? 'আনলক' : 'Open') : isBn ? 'PIN লক' : 'Locked',
+    },
+    {
+      id: 'settings-group-overview',
+      icon: Eye,
+      label: isBn ? 'হোম ভিউ' : 'Overview',
+      hint: isBn ? 'কার্ড সেটিংস' : 'Cards',
+    },
+    {
+      id: 'settings-group-accounts',
+      icon: Landmark,
+      label: isBn ? 'ব্যাংক ও ওয়ালেট' : 'Banks',
+      hint: `${accounts.length}`,
+    },
+    {
+      id: 'settings-group-categories',
+      icon: Tags,
+      label: isBn ? 'ক্যাটাগরি' : 'Categories',
+      hint: `${expenseCatCount + incomeCatCount}`,
+    },
+    {
+      id: 'settings-group-backup',
+      icon: HardDrive,
+      label: isBn ? 'ব্যাকাপ ও ডেটা' : 'Backup',
+      hint: isBn ? 'সেভ/রিস্টোর' : 'Save/Reset',
+    },
+    {
+      id: 'settings-group-about',
+      icon: Info,
+      label: isBn ? 'পরিচিতি' : 'About',
+      hint: isBn ? 'অ্যাপ তথ্য' : 'App Info',
+    },
+  ];
+
+  const renderGroupHeader = (
+    id: string,
+    step: string,
+    IconComp: React.ComponentType<{ className?: string }>,
+    title: string,
+    subtitle: string
+  ) => (
+    <div
+      id={id}
+      className="flex scroll-mt-20 items-center gap-3 border-b border-neutral-200/80 pb-2 pt-3 dark:border-neutral-800/80"
+    >
+      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400">
+        <IconComp className="h-4 w-4" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+            {step}
+          </span>
+          <h3 className="truncate text-sm font-bold text-neutral-900 dark:text-neutral-50">
+            {title}
+          </h3>
+        </div>
+        <p className="truncate text-xs text-neutral-500 dark:text-neutral-400">{subtitle}</p>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="animate-rf-in space-y-6 pb-8">
+    <div className="animate-rf-in space-y-5 pb-10">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-50">
           {t.settings.title}
         </h1>
         <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-          {t.settings.subtitle}
+          {isBn
+            ? 'সব সেটিংস সুন্দরভাবে সাজানো আছে — নিচের যেকোনো অপশনে চাপলে সরাসরি সেখানে চলে যাবেন।'
+            : 'All settings are neatly grouped below — tap any item to jump straight to it.'}
         </p>
       </div>
 
+      {/* Tidy Quick-Jump Index */}
+      <nav
+        aria-label={isBn ? 'সেটিংস সূচিপত্র' : 'Settings quick navigation'}
+        className="rounded-2xl border border-neutral-200 bg-white p-3.5 dark:border-neutral-800 dark:bg-[#121D18]"
+      >
+        <p className="mb-2.5 text-[11px] font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
+          {isBn ? 'দ্রুত খুঁজে নিন' : 'Quick Menu'}
+        </p>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {quickNavItems.map(({ id, icon: IconComp, label, hint }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => scrollToSettingsSection(id)}
+              className="flex min-h-[48px] items-center gap-2.5 rounded-xl border border-neutral-200/80 bg-neutral-50/70 px-3 py-2 text-left transition-colors hover:border-emerald-300 hover:bg-emerald-50/70 dark:border-neutral-800 dark:bg-[#0D1612] dark:hover:border-emerald-800 dark:hover:bg-emerald-950/40"
+            >
+              <IconComp className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                  {label}
+                </span>
+                <span className="block truncate text-[10px] text-neutral-500 dark:text-neutral-400">
+                  {hint}
+                </span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </nav>
+
+      {/* Group 01: Account & Cloud */}
+      {renderGroupHeader(
+        'settings-group-account',
+        '01',
+        Cloud,
+        isBn ? 'অ্যাকাউন্ট ও সিঙ্ক' : 'Account & Cloud Sync',
+        isBn ? 'লগইন অবস্থা এবং ফোনে বা ক্লাউডে ডেটা সংরক্ষণ' : 'Sign-in status and offline or cloud sync mode'
+      )}
       {/* Account & Security */}
       <section className="flex flex-col gap-4 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18] sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
@@ -681,6 +812,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
+      {/* Group 02: Display & Preferences */}
+      {renderGroupHeader(
+        'settings-group-display',
+        '02',
+        Palette,
+        isBn ? 'ভাষা, থিম ও মুদ্রা' : 'Language, Theme & Currency',
+        isBn ? 'অ্যাপের ভাষা, ডার্ক/লাইট মোড ও ডিফল্ট মুদ্রা নির্বাচন করুন' : 'App language, dark/light theme, and default currency format'
+      )}
       {/* Preferences */}
       <section className="grid grid-cols-1 gap-4 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18] sm:grid-cols-2">
         {/* Language */}
@@ -797,6 +936,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
+      {/* Group 03: Edit & Delete Lock */}
+      {renderGroupHeader(
+        'settings-group-security',
+        '03',
+        ShieldCheck,
+        isBn ? 'নিরাপত্তা ও এডিট লক' : 'Security & Edit Lock',
+        isBn ? 'পুরোনো হিসাব ভুলবশত পরিবর্তন বা ডিলিট হওয়া থেকে PIN দিয়ে রক্ষা করুন' : 'Protect past entries from accidental edits or deletion with a PIN'
+      )}
       {/* Edit & Delete Lock (2-day protection with PIN) */}
       <section className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -907,6 +1054,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
+      {/* Group 04: Overview Customization */}
+      {renderGroupHeader(
+        'settings-group-overview',
+        '04',
+        Eye,
+        isBn ? 'হোম স্ক্রিন ও ওভারভিউ' : 'Home Screen & Overview',
+        isBn ? 'ড্যাশবোর্ডে কোন কোন কার্ড ও মুদ্রার সারসংক্ষেপ দেখবেন তা ঠিক করুন' : 'Choose which summary cards and currencies appear on Home'
+      )}
       {/* Financial Overview Customization */}
       <section className="space-y-5 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1201,6 +1356,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </section>
 
+      {/* Group 05: Banks, Wallets & Cash */}
+      {renderGroupHeader(
+        'settings-group-accounts',
+        '05',
+        Landmark,
+        isBn ? 'ব্যাংক, ওয়ালেট ও ক্যাশ' : 'Banks, Wallets & Cash',
+        isBn ? 'নতুন ব্যাংক বা ওয়ালেট যোগ করুন, নাম বা প্রারম্ভিক ব্যালেন্স সম্পাদনা করুন' : 'Add, edit, or reorder your banks, mobile wallets, and cash accounts'
+      )}
       {/* Bank Accounts & Wallets Management */}
       <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -1324,7 +1487,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="text"
                   value={accName}
                   onChange={(e) => setAccName(e.target.value)}
-                  placeholder="e.g. Al Rajhi Bank"
+                  placeholder={
+                    isBn ? 'যেমন: বিদেশি ব্যাংক ১ / সোনালী ব্যাংক' : 'e.g. Foreign Bank 1 / Sonali Bank'
+                  }
                   className={inputClass}
                   required
                 />
@@ -1473,6 +1638,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </section>
 
+      {/* Group 06: Categories */}
+      {renderGroupHeader(
+        'settings-group-categories',
+        '06',
+        Tags,
+        isBn ? 'আয় ও ব্যয়ের ক্যাটাগরি' : 'Income & Expense Categories',
+        isBn ? 'খরচ ও আয়ের খাতগুলো সাজান, নতুন যোগ করুন বা অপ্রয়োজনীয়গুলো লুকান' : 'Add, rename, reorder, or hide income and expense categories'
+      )}
       {/* Categories Management */}
       <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -1887,6 +2060,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </section>
 
+      {/* Group 07: Backup & Data */}
+      {renderGroupHeader(
+        'settings-group-backup',
+        '07',
+        HardDrive,
+        isBn ? 'ব্যাকাপ, রিস্টোর ও ডেটা' : 'Backup, Restore & Data',
+        isBn ? 'ফোন বা Google Drive-এ ব্যাকাপ রাখুন, রিস্টোর করুন বা ডেটা রিসেট করুন' : 'Export backups to phone/Google Drive, restore files, or reset data'
+      )}
       {/* Backup & Restore + Reset Data */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
@@ -2231,6 +2412,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </section>
       </div>
 
+      {/* Group 08: About App */}
+      {renderGroupHeader(
+        'settings-group-about',
+        '08',
+        Info,
+        isBn ? 'অ্যাপ পরিচিতি ও যোগাযোগ' : 'About App & Info',
+        isBn ? 'ডেভেলপার তথ্য ও যোগাযোগের ঠিকানা' : 'Developer profile and contact information'
+      )}
       {/* About App & Developer Info */}
       <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
         <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">

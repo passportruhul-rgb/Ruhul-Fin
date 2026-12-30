@@ -1731,7 +1731,7 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
                 type="text"
                 value={newRefName}
                 onChange={(e) => setNewRefName(e.target.value)}
-                placeholder={isBn ? 'যেমন: কামরুল হাসান' : 'e.g. Kamrul Hasan'}
+                placeholder={isBn ? 'যেমন: পরিচিত ব্যক্তি বা প্রতিষ্ঠান' : 'e.g. Contact or person name'}
                 className={inputClass}
                 required
               />

@@ -71,7 +71,29 @@ export const LoansView: React.FC<LoansViewProps> = ({
   const pageRef = useRef<HTMLDivElement | null>(null);
   const summaryRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
-  const [expandedId, setExpandedId] = useState<string | null>(loans[0]?.id ?? null);
+  const [expandedIds, setExpandedIds] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem('rf_expanded_loans');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const [captureForceIds, setCaptureForceIds] = useState<string[]>([]);
+  const toggleExpanded = (id: string) => {
+    setExpandedIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id];
+      try {
+        window.localStorage.setItem('rf_expanded_loans', JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
   const [filterDir, setFilterDir] = useState<'all' | LoanDirection>('all');
   const [search, setSearch] = useState('');
 
@@ -361,7 +383,7 @@ export const LoansView: React.FC<LoansViewProps> = ({
         <div className="space-y-3">
           {visibleLoans.map((loan) => {
             const metrics = computeLoanMetrics(loan);
-            const isExpanded = expandedId === loan.id;
+            const isExpanded = expandedIds.includes(loan.id) || captureForceIds.includes(loan.id);
             const originAcc = loan.accountId ? accountNameById.get(loan.accountId) : undefined;
             const linkedTxs = linkedTxsByLoan.get(loan.id) ?? [];
             const isLoanLocked = isEditLockedForRecord(loan.createdAt, loan.date, editLockEnabled);
@@ -492,7 +514,8 @@ export const LoansView: React.FC<LoansViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setExpandedId(isExpanded ? null : loan.id)}
+                      onClick={() => toggleExpanded(loan.id)}
+                      aria-expanded={isExpanded}
                       className="flex min-h-[38px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
                     >
                       <span>
@@ -511,10 +534,15 @@ export const LoansView: React.FC<LoansViewProps> = ({
                       isBengali={isBn}
                       compact
                       onBeforeCapture={async () => {
-                        if (expandedId !== loan.id) {
-                          setExpandedId(loan.id);
+                        if (!expandedIds.includes(loan.id)) {
+                          setCaptureForceIds((prev) =>
+                            prev.includes(loan.id) ? prev : [...prev, loan.id]
+                          );
                           await new Promise((r) => window.setTimeout(r, 100));
                         }
+                      }}
+                      onAfterCapture={() => {
+                        setCaptureForceIds((prev) => prev.filter((id) => id !== loan.id));
                       }}
                       onNotify={onNotify}
                     />
