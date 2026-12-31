@@ -3,16 +3,10 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
-  Banknote,
-  ChevronRight,
   HandCoins,
-  Landmark,
-  Search,
   Send,
   ShoppingBag,
   TrendingUp,
-  Wallet,
-  X,
 } from 'lucide-react';
 import {
   Account,
@@ -45,9 +39,7 @@ import {
   isTxCountedAsExpense,
   isTxCountedAsIncome,
 } from '../utils/finance';
-import { TransactionRow } from './TransactionRow';
 import { ExportMediaButtons } from './ExportMediaButtons';
-import { sanitizeFilenamePart } from '../utils/exportMedia';
 
 interface DashboardViewProps {
   accounts: Account[];
@@ -83,7 +75,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   defaultCurrency,
   overviewCurrencies,
   overviewMaxCurrencies,
-  overviewHiddenAccountIds,
+  overviewHiddenAccountIds: _overviewHiddenAccountIds,
   overviewSummaryCurrency,
   homeRemitCurrency,
   language,
@@ -91,17 +83,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   t,
   onNavigate,
   onQuickAdd,
-  onEditTransaction,
-  onDeleteTransaction,
-  editLockEnabled = false,
+  onEditTransaction: _onEditTransaction,
+  onDeleteTransaction: _onDeleteTransaction,
+  editLockEnabled: _editLockEnabled = false,
   onNotify,
 }) => {
   const pageRef = useRef<HTMLDivElement | null>(null);
-  const accountsRef = useRef<HTMLElement | null>(null);
-  const recentRef = useRef<HTMLElement | null>(null);
-  const accountModalExportRef = useRef<HTMLDivElement | null>(null);
-  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
-  const [recentSearch, setRecentSearch] = useState('');
   const currentMonth = getCurrentMonthKey();
   const [periodMode, setPeriodMode] = useState<'all' | 'this_month' | 'month' | 'year'>('all');
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonth);
@@ -201,38 +188,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [visibleCurrencies, accounts, categories, transactions, periodPrefix, accountBalances, categoryMap]
   );
 
-  const hiddenAccountSet = useMemo(
-    () => new Set(overviewHiddenAccountIds ?? []),
-    [overviewHiddenAccountIds]
-  );
-
-  const visibleAccountGroups = useMemo(() => {
-    const allowedCurrencies = visibleCurrencies;
-    return allowedCurrencies
-      .map((curr) => ({
-        curr,
-        items: accounts.filter((a) => a.currency === curr && !hiddenAccountSet.has(a.id)),
-      }))
-      .filter((group) => group.items.length > 0);
-  }, [visibleCurrencies, accounts, hiddenAccountSet]);
-
-  const recentTransactions = useMemo(() => {
-    const q = recentSearch.trim().toLowerCase();
-    const sorted = [...transactions].sort((a, b) =>
-      a.date === b.date ? b.createdAt.localeCompare(a.createdAt) : b.date.localeCompare(a.date)
-    );
-    if (!q) return sorted.slice(0, 7);
-    return sorted
-      .filter((tx) => {
-        const acc = accounts.find((a) => a.id === tx.accountId)?.name ?? '';
-        const toAcc = tx.toAccountId ? accounts.find((a) => a.id === tx.toAccountId)?.name ?? '' : '';
-        const cat = tx.categoryId ? categories.find((c) => c.id === tx.categoryId)?.name ?? '' : '';
-        const haystack = `${tx.description} ${tx.notes ?? ''} ${acc} ${toAcc} ${cat} ${tx.date} ${tx.amount} ${tx.currency}`.toLowerCase();
-        return haystack.includes(q);
-      })
-      .slice(0, 20);
-  }, [transactions, recentSearch, accounts, categories]);
-
   // Compact overview metrics (strictly separating each currency, zero auto-conversion)
   const overviewMetrics = useMemo(() => {
     const investPrincipal: Record<string, number> = {};
@@ -331,23 +286,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       amount: mode === 'sent' ? sent : received,
     };
   }, [selectedRemitCurr, transactions, periodPrefix, categoryMap, accounts]);
-
-  const selectedAccount = selectedAccountId
-    ? accounts.find((a) => a.id === selectedAccountId) ?? null
-    : null;
-
-  const selectedAccountTxs = useMemo(() => {
-    if (!selectedAccount) return [];
-    return transactions
-      .filter((tx) => tx.accountId === selectedAccount.id || tx.toAccountId === selectedAccount.id)
-      .sort((a, b) => (a.date === b.date ? b.createdAt.localeCompare(a.createdAt) : b.date.localeCompare(a.date)));
-  }, [selectedAccount, transactions]);
-
-  const AccountTypeIcon = (type: Account['type']) => {
-    if (type === 'bank') return Landmark;
-    if (type === 'cash') return Banknote;
-    return Wallet;
-  };
 
   return (
     <div ref={pageRef} className="animate-rf-in space-y-6 pb-8">
@@ -807,276 +745,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           })}
         </div>
       </section>
-
-      {/* Main 2-column grid on desktop: Accounts & Wallets + Recent Transactions */}
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        {/* Accounts & Wallets */}
-        <section ref={accountsRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18] xl:col-span-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
-              {t.dashboard.bankAccounts}
-            </h2>
-            <div data-export-ignore="true" className="flex flex-wrap items-center gap-2">
-              <ExportMediaButtons
-                targetRef={accountsRef}
-                filenameBase="ruhul-finance-accounts"
-                title={t.dashboard.bankAccounts}
-                isDark={isDark}
-                isBengali={language === 'bn'}
-                compact
-                onNotify={onNotify}
-              />
-              <button
-                type="button"
-                onClick={() => onNavigate('settings')}
-                className="whitespace-nowrap text-xs font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300"
-              >
-                {t.dashboard.manageAccounts}
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-5">
-            {visibleAccountGroups.length === 0 ? (
-              <p className="py-6 text-center text-xs text-neutral-500 dark:text-neutral-400">
-                {language === 'bn'
-                  ? 'এই ওভারভিউতে কোনো ব্যাংক নির্বাচন করা হয়নি — সেটিংস থেকে বেছে নিন।'
-                  : 'No accounts selected for Overview — customize in Settings.'}
-              </p>
-            ) : (
-              visibleAccountGroups.map((group, groupIdx) => (
-                <div key={group.curr}>
-                  <p className="mb-2 text-xs font-semibold text-neutral-500 dark:text-neutral-400">
-                    {getCurrencyName(group.curr, language)} ({group.curr}) · {group.items.length}
-                  </p>
-                  <div className="divide-y divide-neutral-100 dark:divide-neutral-800/80">
-                    {group.items.map((acc) => {
-                      const Icon = AccountTypeIcon(acc.type);
-                      const bal = accountBalances[acc.id] ?? 0;
-                      return (
-                        <button
-                          key={acc.id}
-                          data-export-row="true"
-                          type="button"
-                          onClick={() => setSelectedAccountId(acc.id)}
-                          className="flex min-h-[54px] w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:bg-neutral-50/80 dark:hover:bg-white/[0.02]"
-                        >
-                          <div className="flex min-w-0 items-center gap-3">
-                            <div
-                              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                                groupIdx === 0
-                                  ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                                  : 'bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300'
-                              }`}
-                            >
-                              <Icon className="h-4 w-4" />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="truncate text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                                {acc.name}
-                              </p>
-                              <p className="text-xs capitalize text-neutral-500 dark:text-neutral-400">
-                                {acc.type}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1">
-                            <span className="font-mono text-sm font-semibold tabular-nums text-neutral-900 dark:text-neutral-100">
-                              {formatMoney(bal, acc.currency, currencyDisplay)}
-                            </span>
-                            <ChevronRight className="h-4 w-4 text-neutral-400" />
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
-
-        {/* Recent Transactions */}
-        <section ref={recentRef} className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18] xl:col-span-7">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
-              {t.dashboard.recentTransactions}
-            </h2>
-            <div data-export-ignore="true" className="flex flex-wrap items-center gap-2">
-              <ExportMediaButtons
-                targetRef={recentRef}
-                filenameBase="ruhul-finance-recent-transactions"
-                title={t.dashboard.recentTransactions}
-                isDark={isDark}
-                isBengali={language === 'bn'}
-                compact
-                onNotify={onNotify}
-              />
-              <button
-                type="button"
-                onClick={() => onNavigate('transactions')}
-                className="whitespace-nowrap text-xs font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300"
-              >
-                {t.dashboard.viewAll}
-              </button>
-            </div>
-          </div>
-
-          <div data-export-ignore="true" className="relative mb-2 mt-2">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-400" />
-            <input
-              type="search"
-              value={recentSearch}
-              onChange={(e) => setRecentSearch(e.target.value)}
-              placeholder={
-                language === 'bn'
-                  ? 'আয়, ব্যয়, একাউন্ট বা টাকা খুঁজুন...'
-                  : 'Search income, expense, account, amount...'
-              }
-              className="min-h-[38px] w-full rounded-xl border border-neutral-200 bg-neutral-50 pl-9 pr-3 text-xs text-neutral-900 outline-none focus:border-emerald-600 focus:bg-white dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
-            />
-          </div>
-
-          {recentTransactions.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-12 text-center">
-              <p className="text-sm text-neutral-500 dark:text-neutral-400">
-                {recentSearch.trim()
-                  ? t.transactions.noMatches
-                  : t.dashboard.noTransactions}
-              </p>
-              {!recentSearch.trim() && (
-                <button
-                  type="button"
-                  onClick={() => onQuickAdd('income')}
-                  className="mt-4 min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500"
-                >
-                  {t.dashboard.logFirst}
-                </button>
-              )}
-            </div>
-          ) : (
-            <div>
-              {recentTransactions.map((tx) => (
-                <TransactionRow
-                  key={tx.id}
-                  transaction={tx}
-                  accounts={accounts}
-                  categories={categories}
-                  currencyDisplay={currencyDisplay}
-                  onEdit={onEditTransaction}
-                  onDelete={onDeleteTransaction}
-                  editLockEnabled={editLockEnabled}
-                  editLabel={t.actions.edit}
-                  deleteLabel={t.actions.delete}
-                />
-              ))}
-            </div>
-          )}
-
-          <p className="mt-4 border-t border-neutral-100 pt-3 text-xs text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
-            {t.dashboard.independentNotice}
-          </p>
-        </section>
-      </div>
-
-      {/* Account History Drawer/Modal */}
-      {selectedAccount && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4"
-          onClick={() => setSelectedAccountId(null)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div
-            className="animate-rf-in flex max-h-[85vh] w-full max-w-xl flex-col rounded-t-3xl border border-neutral-200 bg-white shadow-xl dark:border-neutral-800 dark:bg-[#121D18] sm:rounded-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3 border-b border-neutral-100 p-5 dark:border-neutral-800">
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
-                  {selectedAccount.currency} · <span className="capitalize">{selectedAccount.type}</span>
-                </p>
-                <h3 className="mt-0.5 break-words text-xl font-bold text-neutral-900 dark:text-neutral-50">
-                  {selectedAccount.name}
-                </h3>
-                <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-                  {formatMoney(
-                    accountBalances[selectedAccount.id] ?? 0,
-                    selectedAccount.currency,
-                    currencyDisplay
-                  )}
-                </p>
-                <div className="mt-2.5">
-                  <ExportMediaButtons
-                    targetRef={accountModalExportRef}
-                    filenameBase={`account-${sanitizeFilenamePart(selectedAccount.name)}-${selectedAccount.currency}`}
-                    title={`${selectedAccount.name} (${selectedAccount.currency})`}
-                    isDark={isDark}
-                    isBengali={language === 'bn'}
-                    compact
-                    onNotify={onNotify}
-                  />
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedAccountId(null)}
-                aria-label="Close"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div ref={accountModalExportRef} className="flex-1 overflow-y-auto px-5 py-2">
-              <div className="mb-2 border-b border-neutral-100 pb-2 text-xs text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
-                <span className="font-semibold text-neutral-800 dark:text-neutral-200">{selectedAccount.name}</span>
-                {' · '}
-                {selectedAccount.currency}
-                {' · '}
-                {t.dashboard.totalBalance}:{' '}
-                <span className="font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-                  {formatMoney(
-                    accountBalances[selectedAccount.id] ?? 0,
-                    selectedAccount.currency,
-                    currencyDisplay
-                  )}
-                </span>
-              </div>
-              {selectedAccountTxs.length === 0 ? (
-                <p className="py-10 text-center text-sm text-neutral-500 dark:text-neutral-400">
-                  {t.dashboard.noTransactions}
-                </p>
-              ) : (
-                selectedAccountTxs.map((tx) => (
-                  <TransactionRow
-                    key={tx.id}
-                    transaction={tx}
-                    accounts={accounts}
-                    categories={categories}
-                    currencyDisplay={currencyDisplay}
-                    onEdit={(item) => {
-                      setSelectedAccountId(null);
-                      onEditTransaction(item);
-                    }}
-                    onDelete={onDeleteTransaction}
-                    editLockEnabled={editLockEnabled}
-                    editLabel={t.actions.edit}
-                    deleteLabel={t.actions.delete}
-                  />
-                ))
-              )}
-            </div>
-
-            <div className="border-t border-neutral-100 px-5 py-3 text-xs text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
-              {t.form.openingBalance}:{' '}
-              <span className="font-mono tabular-nums">
-                {formatMoney(selectedAccount.openingBalance, selectedAccount.currency, currencyDisplay)}
-              </span>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
