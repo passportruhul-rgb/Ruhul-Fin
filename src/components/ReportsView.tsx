@@ -655,9 +655,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <h1 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-50">
             {t.reports.title}
           </h1>
-          <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-            {t.reports.subtitle}
-          </p>
         </div>
 
         <ExportMediaButtons

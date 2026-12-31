@@ -300,11 +300,6 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           <h1 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-50">
             {t.investments.title}
           </h1>
-          <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-            {isBn
-              ? 'মূলধন, ফেরত, লাভ, লস ও নিট ফলাফলের অটো হিসাব ও বিস্তারিত'
-              : 'Auto-synced principal, returns, profit, loss, and net P/L details'}
-          </p>
         </div>
 
         <div data-export-ignore="true" className="flex flex-wrap items-center gap-2">

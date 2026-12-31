@@ -1316,15 +1316,6 @@ export const TransactionFormView: React.FC<TransactionFormViewProps> = ({
               ? 'এক পেজে সব লেনদেন'
               : 'Unified Entry Hub'}
         </h1>
-        <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-          {editingTransaction
-            ? isBn
-              ? 'আগের সব তথ্য অপরিবর্তিত রাখা হয়েছে — শুধু যা পরিবর্তন করতে চান সেটি এডিট করে আপডেট করুন।'
-              : 'All existing details are kept as saved — change only what you want and tap Update.'
-            : isBn
-              ? 'আয়, ব্যয়, ট্রান্সফার, লোন, বিনিয়োগ, লাভ ও লস—সব এখানে যোগ করলেই সংশ্লিষ্ট পেজ ও একাউন্টে অটো যোগ-বিয়োগ হবে।'
-              : 'Enter income, expense, transfer, loans, investments, profit, or loss in one place—linked pages update automatically.'}
-        </p>
       </div>
 
       {editingTransaction && (

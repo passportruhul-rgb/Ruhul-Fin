@@ -243,11 +243,6 @@ export const LoansView: React.FC<LoansViewProps> = ({
           <h1 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-50">
             {t.loans.title}
           </h1>
-          <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-            {isBn
-              ? 'এক পেজ থেকে এড করা সব লোন ও পরিশোধের অটো হিসাব ও বিস্তারিত'
-              : 'Auto-synced balances and full account details from the unified entry form'}
-          </p>
         </div>
 
         <div data-export-ignore="true" className="flex flex-wrap items-center gap-2">

@@ -175,6 +175,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const [addOverviewCurr, setAddOverviewCurr] = useState<Currency>('USD');
   const [editingBackupInfo, setEditingBackupInfo] = useState(false);
+  const [showBackupDetails, setShowBackupDetails] = useState(false);
+  const [showSecurityDetails, setShowSecurityDetails] = useState(false);
   const [draftDriveEmail, setDraftDriveEmail] = useState('');
   const [draftDriveFolder, setDraftDriveFolder] = useState('');
   const [hiddenSections, setHiddenSections] = useState<SettingsHiddenSections>(() =>
@@ -182,6 +184,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
   const [reorderAccounts, setReorderAccounts] = useState(false);
   const [reorderCategories, setReorderCategories] = useState(false);
+
+  // Auto-hide Edit & Delete Lock help text on scroll or when leaving/closing the app
+  useEffect(() => {
+    if (!showSecurityDetails) return;
+    const startY = typeof window !== 'undefined' ? window.scrollY : 0;
+    const handleScroll = (e: Event) => {
+      const target = e.target;
+      if (target === document || target === window) {
+        if (Math.abs(window.scrollY - startY) > 12) {
+          setShowSecurityDetails(false);
+        }
+      } else {
+        setShowSecurityDetails(false);
+      }
+    };
+    const handleVisibility = () => {
+      if (document.hidden) setShowSecurityDetails(false);
+    };
+    const handlePageHide = () => setShowSecurityDetails(false);
+
+    window.addEventListener('scroll', handleScroll, { passive: true, capture: true });
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('scroll', handleScroll, { capture: true });
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [showSecurityDetails]);
 
   // Edit & Delete Lock PIN modal state
   type PinModalMode = 'setup' | 'verify_toggle' | 'change_pin' | 'reset_pin';
@@ -821,17 +852,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         isBn ? 'অ্যাপের ভাষা, ডার্ক/লাইট মোড ও ডিফল্ট মুদ্রা নির্বাচন করুন' : 'App language, dark/light theme, and default currency format'
       )}
       {/* Preferences */}
-      <section className="grid grid-cols-1 gap-4 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18] sm:grid-cols-2">
+      <section className="grid grid-cols-2 gap-3 rounded-2xl border border-neutral-200 bg-white p-3.5 dark:border-neutral-800 dark:bg-[#121D18] sm:p-4">
         {/* Language */}
-        <div>
-          <p className="mb-2 text-xs font-semibold text-neutral-600 dark:text-neutral-300">
+        <div className="min-w-0">
+          <p className="mb-1 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
             {t.settings.language}
           </p>
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800">
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-neutral-100 p-0.5 dark:bg-neutral-800">
             <button
               type="button"
               onClick={() => onUpdateSettings({ language: 'en' })}
-              className={`min-h-[38px] rounded-lg text-sm font-semibold transition-colors ${
+              className={`min-h-[32px] truncate rounded-md px-1.5 text-xs font-semibold transition-colors ${
                 settings.language === 'en'
                   ? 'bg-emerald-700 text-white dark:bg-emerald-600'
                   : 'text-neutral-600 dark:text-neutral-300'
@@ -842,7 +873,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => onUpdateSettings({ language: 'bn' })}
-              className={`min-h-[38px] rounded-lg text-sm font-semibold transition-colors ${
+              className={`min-h-[32px] truncate rounded-md px-1.5 text-xs font-semibold transition-colors ${
                 settings.language === 'bn'
                   ? 'bg-emerald-700 text-white dark:bg-emerald-600'
                   : 'text-neutral-600 dark:text-neutral-300'
@@ -854,48 +885,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* Theme */}
-        <div>
-          <p className="mb-2 text-xs font-semibold text-neutral-600 dark:text-neutral-300">
+        <div className="min-w-0">
+          <p className="mb-1 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
             {t.settings.theme}
           </p>
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800">
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-neutral-100 p-0.5 dark:bg-neutral-800">
             <button
               type="button"
               onClick={() => onUpdateSettings({ theme: 'light' })}
-              className={`flex min-h-[38px] items-center justify-center gap-2 rounded-lg text-sm font-semibold transition-colors ${
+              className={`flex min-h-[32px] items-center justify-center gap-1 truncate rounded-md px-1 text-xs font-semibold transition-colors ${
                 settings.theme === 'light'
                   ? 'bg-emerald-700 text-white'
                   : 'text-neutral-600 dark:text-neutral-300'
               }`}
             >
-              <Sun className="h-4 w-4" />
-              <span>{t.settings.light}</span>
+              <Sun className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t.settings.light}</span>
             </button>
             <button
               type="button"
               onClick={() => onUpdateSettings({ theme: 'dark' })}
-              className={`flex min-h-[38px] items-center justify-center gap-2 rounded-lg text-sm font-semibold transition-colors ${
+              className={`flex min-h-[32px] items-center justify-center gap-1 truncate rounded-md px-1 text-xs font-semibold transition-colors ${
                 settings.theme === 'dark'
                   ? 'bg-emerald-600 text-white'
                   : 'text-neutral-600 dark:text-neutral-300'
               }`}
             >
-              <Moon className="h-4 w-4" />
-              <span>{t.settings.dark}</span>
+              <Moon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t.settings.dark}</span>
             </button>
           </div>
         </div>
 
         {/* Currency Display */}
-        <div>
-          <p className="mb-2 text-xs font-semibold text-neutral-600 dark:text-neutral-300">
+        <div className="min-w-0">
+          <p className="mb-1 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
             {t.settings.currencyDisplay}
           </p>
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-neutral-100 p-1 dark:bg-neutral-800">
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-neutral-100 p-0.5 dark:bg-neutral-800">
             <button
               type="button"
               onClick={() => onUpdateSettings({ currencyDisplay: 'code' })}
-              className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+              className={`min-h-[32px] truncate rounded-md px-1 text-[11px] font-semibold transition-colors ${
                 settings.currencyDisplay === 'code'
                   ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
                   : 'text-neutral-600 dark:text-neutral-300'
@@ -906,7 +937,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => onUpdateSettings({ currencyDisplay: 'symbol' })}
-              className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+              className={`min-h-[32px] truncate rounded-md px-1 text-[11px] font-semibold transition-colors ${
                 settings.currencyDisplay === 'symbol'
                   ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-white'
                   : 'text-neutral-600 dark:text-neutral-300'
@@ -918,10 +949,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* Default Currency */}
-        <div>
+        <div className="min-w-0">
           <label
             htmlFor="settings-default-currency"
-            className="mb-2 block text-xs font-semibold text-neutral-600 dark:text-neutral-300"
+            className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300"
           >
             {t.settings.defaultCurrency}
           </label>
@@ -929,7 +960,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             id="settings-default-currency"
             value={settings.defaultCurrency}
             onChange={(e) => onUpdateSettings({ defaultCurrency: e.target.value as Currency })}
-            className={inputClass}
+            className="min-h-[36px] w-full rounded-lg border border-neutral-200 bg-neutral-50 px-2.5 text-xs font-medium text-neutral-900 outline-none focus:border-emerald-600 focus:bg-white focus:ring-2 focus:ring-emerald-600/15 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
           >
             {renderCurrencyOptions()}
           </select>
@@ -957,12 +988,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
                 {isBn ? 'এডিট ও ডিলিট নিরাপত্তা' : 'Edit & Delete Lock'}
               </h2>
+              <button
+                type="button"
+                onClick={() => setShowSecurityDetails((prev) => !prev)}
+                aria-expanded={showSecurityDetails}
+                aria-label={
+                  showSecurityDetails
+                    ? isBn
+                      ? 'বিস্তারিত লুকান'
+                      : 'Hide details'
+                    : isBn
+                      ? 'বিস্তারিত দেখুন'
+                      : 'Show details'
+                }
+                title={
+                  showSecurityDetails
+                    ? isBn
+                      ? 'বিস্তারিত লুকান'
+                      : 'Hide details'
+                    : isBn
+                      ? 'বিস্তারিত দেখুন'
+                      : 'Show details'
+                }
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                  showSecurityDetails
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-400'
+                    : 'border-neutral-200 bg-neutral-50 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-400 dark:hover:text-neutral-200'
+                }`}
+              >
+                {showSecurityDetails ? (
+                  <Eye className="h-3.5 w-3.5" />
+                ) : (
+                  <EyeOff className="h-3.5 w-3.5" />
+                )}
+              </button>
             </div>
-            <p className="text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
-              {isBn
-                ? 'চালু (ON) থাকলে তালিকা, ঋণ ও বিনিয়োগের সব এন্ট্রি যেকোনো সময় এডিট/ডিলিট করা যাবে। বন্ধ (OFF) থাকলে ইনপুট দেয়ার ২ দিন (৪৮ ঘণ্টা) পর আর এডিট বা ডিলিট করা যাবে না। সুইচ পরিবর্তন করতে পিন লাগবে এবং পরিবর্তন না করা পর্যন্ত সেই অবস্থাতেই থাকবে।'
-                : 'When ON, all transactions, loans, and investments can be edited/deleted anytime. When OFF, entries older than 2 days (48 hours) after input are locked. Requires your PIN to toggle and stays in the chosen state.'}
-            </p>
+            {showSecurityDetails && (
+              <p className="text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                {isBn
+                  ? 'চালু (ON) থাকলে তালিকা, ঋণ ও বিনিয়োগের সব এন্ট্রি যেকোনো সময় এডিট/ডিলিট করা যাবে। বন্ধ (OFF) থাকলে ইনপুট দেয়ার ২ দিন (৪৮ ঘণ্টা) পর আর এডিট বা ডিলিট করা যাবে না। সুইচ পরিবর্তন করতে পিন লাগবে এবং পরিবর্তন না করা পর্যন্ত সেই অবস্থাতেই থাকবে।'
+                  : 'When ON, all transactions, loans, and investments can be edited/deleted anytime. When OFF, entries older than 2 days (48 hours) after input are locked. Requires your PIN to toggle and stays in the chosen state.'}
+              </p>
+            )}
           </div>
 
           <button
@@ -1786,70 +1853,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Quick per-section visibility summary row for both Expense & Income categories */}
-        <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <button
-            type="button"
-            onClick={() => toggleHiddenSection('expenseCategories')}
-            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
-              hiddenSections.expenseCategories
-                ? 'border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300'
-                : 'border-neutral-200/80 bg-neutral-50/60 text-neutral-700 hover:bg-neutral-100 dark:border-neutral-800 dark:bg-[#0D1612] dark:text-neutral-300 dark:hover:bg-neutral-800/70'
-            }`}
-          >
-            <span className="truncate">
-              {isBn
-                ? `পুরো ব্যয় ক্যাটাগরি (${expenseCatCount} টি)`
-                : `All Expense Categories (${expenseCatCount})`}
-            </span>
-            <span className="inline-flex shrink-0 items-center gap-1 font-semibold">
-              {hiddenSections.expenseCategories ? (
-                <>
-                  <EyeOff className="h-3.5 w-3.5" />
-                  <span>{isBn ? 'লুকানো' : 'Hidden'}</span>
-                </>
-              ) : (
-                <>
-                  <Eye className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
-                  <span className="text-emerald-700 dark:text-emerald-400">
-                    {isBn ? 'দৃশ্যমান' : 'Visible'}
-                  </span>
-                </>
-              )}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => toggleHiddenSection('incomeCategories')}
-            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
-              hiddenSections.incomeCategories
-                ? 'border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300'
-                : 'border-neutral-200/80 bg-neutral-50/60 text-neutral-700 hover:bg-neutral-100 dark:border-neutral-800 dark:bg-[#0D1612] dark:text-neutral-300 dark:hover:bg-neutral-800/70'
-            }`}
-          >
-            <span className="truncate">
-              {isBn
-                ? `পুরো আয় ক্যাটাগরি (${incomeCatCount} টি)`
-                : `All Income Categories (${incomeCatCount})`}
-            </span>
-            <span className="inline-flex shrink-0 items-center gap-1 font-semibold">
-              {hiddenSections.incomeCategories ? (
-                <>
-                  <EyeOff className="h-3.5 w-3.5" />
-                  <span>{isBn ? 'লুকানো' : 'Hidden'}</span>
-                </>
-              ) : (
-                <>
-                  <Eye className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
-                  <span className="text-emerald-700 dark:text-emerald-400">
-                    {isBn ? 'দৃশ্যমান' : 'Visible'}
-                  </span>
-                </>
-              )}
-            </span>
-          </button>
-        </div>
-
         {isCurrentCatSectionHidden ? (
           <div className="rounded-xl border border-dashed border-neutral-200 bg-neutral-50/70 px-4 py-3 text-xs text-neutral-500 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-400">
             {isBn
@@ -2071,16 +2074,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Backup & Restore + Reset Data */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#121D18]">
-          <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
-            {settings.language === 'bn'
-              ? 'Google Drive / ফোন ব্যাকাপ ও রিস্টোর'
-              : 'Google Drive / Phone Backup & Restore'}
-          </h2>
-          <p className="mt-1.5 text-sm leading-relaxed text-neutral-500 dark:text-neutral-400">
-            {settings.language === 'bn'
-              ? 'ব্যাকাপ বাটনে চাপলে ফোনে ফাইল সেভ হবে এবং শেয়ার মেনু থেকে সরাসরি Google Drive-এ রাখতে পারবেন। পরে নতুন ফোনে বা অ্যাপ আবার ইনস্টল করে সেই ফাইলটি বেছে নিলেই আগের সব হিসাব ফিরে আসবে।'
-              : 'Tap Backup to save a JSON file on your phone and share it straight to Google Drive. Restore that file anytime on any device or after reinstalling to continue your exact records.'}
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-50">
+              {settings.language === 'bn'
+                ? 'Google Drive / ফোন ব্যাকাপ ও রিস্টোর'
+                : 'Google Drive / Phone Backup & Restore'}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowBackupDetails((prev) => !prev)}
+              aria-expanded={showBackupDetails}
+              aria-label={
+                showBackupDetails
+                  ? isBn
+                    ? 'বিস্তারিত তথ্য লুকান'
+                    : 'Hide details'
+                  : isBn
+                    ? 'বিস্তারিত তথ্য দেখুন'
+                    : 'Show details'
+              }
+              title={
+                showBackupDetails
+                  ? isBn
+                    ? 'বিস্তারিত তথ্য লুকান'
+                    : 'Hide details'
+                  : isBn
+                    ? 'বিস্তারিত তথ্য দেখুন'
+                    : 'Show details'
+              }
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                showBackupDetails
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-400'
+                  : 'border-neutral-200 bg-neutral-50 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-400 dark:hover:text-neutral-200'
+              }`}
+            >
+              {showBackupDetails ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+            </button>
+          </div>
+          {showBackupDetails && (
+            <p className="mt-1.5 text-sm leading-relaxed text-neutral-500 dark:text-neutral-400">
+              {settings.language === 'bn'
+                ? 'ব্যাকাপ বাটনে চাপলে ফোনে ফাইল সেভ হবে এবং শেয়ার মেনু থেকে সরাসরি Google Drive-এ রাখতে পারবেন। পরে নতুন ফোনে বা অ্যাপ আবার ইনস্টল করে সেই ফাইলটি বেছে নিলেই আগের সব হিসাব ফিরে আসবে।'
+                : 'Tap Backup to save a JSON file on your phone and share it straight to Google Drive. Restore that file anytime on any device or after reinstalling to continue your exact records.'}
+            </p>
+          )}
           <div className="mt-3 space-y-2 rounded-xl bg-neutral-50 px-3.5 py-3 text-xs text-neutral-600 dark:bg-[#0D1612] dark:text-neutral-300">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -2182,19 +2219,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </>
                       )}
                     </div>
-                    <p className="text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
-                      {isBrowserMemory
-                        ? settings.language === 'bn'
-                          ? 'এটি অটো-সেভ কপি — ফোনের File Manager-এ থাকে না, Chrome ব্রাউজারের ভেতরের মেমোরিতে থাকে। ফোনের ফোল্ডারে আসল ফাইল পেতে নিচের "ফোন / Google Drive-এ ব্যাকাপ" বাটনে চাপ দিন।'
-                          : 'This is an auto-saved copy inside browser memory (not in File Manager). Tap "Backup to Phone / Drive" below to save a real file in your phone folder.'
-                        : isDocumentsPath
+                    {showBackupDetails && (
+                      <p className="text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                        {isBrowserMemory
                           ? settings.language === 'bn'
-                            ? 'খোঁজার নিয়ম: File Manager → Internal Storage → Documents → RuhulFinance ফোল্ডার খুলুন।'
-                            : 'How to find: Open File Manager → Internal Storage → Documents → RuhulFinance.'
-                          : settings.language === 'bn'
-                            ? 'খোঁজার নিয়ম: File Manager / My Files → Internal Storage → Download (ডাউনলোডস) ফোল্ডার খুলুন।'
-                            : 'How to find: Open File Manager / My Files → Internal Storage → Download.'}
-                    </p>
+                            ? 'এটি অটো-সেভ কপি — ফোনের File Manager-এ থাকে না, Chrome ব্রাউজারের ভেতরের মেমোরিতে থাকে। ফোনের ফোল্ডারে আসল ফাইল পেতে নিচের "ফোন / Google Drive-এ ব্যাকাপ" বাটনে চাপ দিন।'
+                            : 'This is an auto-saved copy inside browser memory (not in File Manager). Tap "Backup to Phone / Drive" below to save a real file in your phone folder.'
+                          : isDocumentsPath
+                            ? settings.language === 'bn'
+                              ? 'খোঁজার নিয়ম: File Manager → Internal Storage → Documents → RuhulFinance ফোল্ডার খুলুন।'
+                              : 'How to find: Open File Manager → Internal Storage → Documents → RuhulFinance.'
+                            : settings.language === 'bn'
+                              ? 'খোঁজার নিয়ম: File Manager / My Files → Internal Storage → Download (ডাউনলোডস) ফোল্ডার খুলুন।'
+                              : 'How to find: Open File Manager / My Files → Internal Storage → Download.'}
+                      </p>
+                    )}
                   </div>
                 </div>
               );
@@ -2364,8 +2403,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           : 'শীঘ্রই';
                       })()}
                     </span>
-                    । নির্ধারিত সময়ে অ্যাপ খুললে একই ফাইল (
-                    <span className="font-mono">ruhul-finance-auto-backup.json</span>) আপডেট হয় (Android অ্যাপে ফোনের Documents ফোল্ডারে, আর Chrome-এ ব্রাউজার মেমরিতে)। Chrome ক্লিয়ার ডাটা দিলে ব্রাউজার মেমরির কপি মুছে যাবে—তাই মাঝে মাঝে উপরের বাটনে ডাউনলোড করে রাখুন বা Google Drive-এ শেয়ার করুন।
+                    {showBackupDetails && (
+                      <>
+                        । নির্ধারিত সময়ে অ্যাপ খুললে একই ফাইল (
+                        <span className="font-mono">ruhul-finance-auto-backup.json</span>) আপডেট হয় (Android অ্যাপে ফোনের Documents ফোল্ডারে, আর Chrome-এ ব্রাউজার মেমরিতে)। Chrome ক্লিয়ার ডাটা দিলে ব্রাউজার মেমরির কপি মুছে যাবে—তাই মাঝে মাঝে উপরের বাটনে ডাউনলোড করে রাখুন বা Google Drive-এ শেয়ার করুন।
+                      </>
+                    )}
                   </>
                 ) : (
                   <>
@@ -2378,7 +2421,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           : 'Soon';
                       })()}
                     </span>
-                    . Updates <span className="font-mono">ruhul-finance-auto-backup.json</span> automatically (in Documents on Android APK, or browser memory in Chrome). Clearing Chrome data deletes the browser copy, so download a timestamped backup file or share to Google Drive regularly.
+                    {showBackupDetails && (
+                      <>
+                        . Updates <span className="font-mono">ruhul-finance-auto-backup.json</span> automatically (in Documents on Android APK, or browser memory in Chrome). Clearing Chrome data deletes the browser copy, so download a timestamped backup file or share to Google Drive regularly.
+                      </>
+                    )}
                   </>
                 )}
               </p>
