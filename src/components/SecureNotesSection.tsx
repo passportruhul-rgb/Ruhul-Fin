@@ -90,9 +90,13 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
   const [noteTitle, setNoteTitle] = useState('');
   const [noteCategory, setNoteCategory] = useState<NoteCategory>('password');
   const [noteUsername, setNoteUsername] = useState('');
+  const [noteAccountNumber, setNoteAccountNumber] = useState('');
+  const [noteRoutingInfo, setNoteRoutingInfo] = useState('');
+  const [noteRecoveryInfo, setNoteRecoveryInfo] = useState('');
   const [noteSecret, setNoteSecret] = useState('');
   const [noteUrl, setNoteUrl] = useState('');
   const [noteDetails, setNoteDetails] = useState('');
+  const [showFormSecret, setShowFormSecret] = useState(false);
   const [revealedSecretIds, setRevealedSecretIds] = useState<string[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -108,6 +112,7 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
       setResetEmailAccountPwd('');
       setResetVerified(false);
       setRevealedSecretIds([]);
+      setShowFormSecret(false);
       setShowForm(false);
       setConfirmDeleteId(null);
       setError('');
@@ -130,14 +135,18 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
     }, 3500);
   };
 
-  const resetForm = () => {
+  const resetForm = (defaultCategory: NoteCategory = 'password') => {
     setEditingNoteId(null);
     setNoteTitle('');
-    setNoteCategory('password');
+    setNoteCategory(defaultCategory);
     setNoteUsername('');
+    setNoteAccountNumber('');
+    setNoteRoutingInfo('');
+    setNoteRecoveryInfo('');
     setNoteSecret('');
     setNoteUrl('');
     setNoteDetails('');
+    setShowFormSecret(false);
     setError('');
   };
 
@@ -350,13 +359,35 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
 
   const handleSaveNote = (e: React.FormEvent) => {
     e.preventDefault();
+    setError('');
     const title = noteTitle.trim();
     if (!title) {
-      setError(isBn ? 'নোটের শিরোনাম লিখুন।' : 'Please enter a title.');
+      setError(
+        noteCategory === 'bank'
+          ? isBn
+            ? 'ব্যাংকের নাম লিখুন।'
+            : 'Please enter the bank name.'
+          : noteCategory === 'email'
+            ? isBn
+              ? 'ইমেইলের লেবেল/নাম লিখুন।'
+              : 'Please enter a label for this email.'
+            : noteCategory === 'link'
+              ? isBn
+                ? 'সাইটের নাম লিখুন।'
+                : 'Please enter the site name.'
+              : isBn
+                ? 'শিরোনাম লিখুন।'
+                : 'Please enter a title.'
+      );
       return;
     }
+
     const cleanUrl = noteUrl.trim();
-    if (cleanUrl && !getSafeExternalUrl(cleanUrl)) {
+    if (noteCategory === 'link' && !cleanUrl) {
+      setError(isBn ? 'ওয়েবসাইট লিংক দিন।' : 'Please enter a website URL.');
+      return;
+    }
+    if ((noteCategory === 'password' || noteCategory === 'link') && cleanUrl && !getSafeExternalUrl(cleanUrl)) {
       setError(
         isBn
           ? 'সঠিক লিংক দিন (যেমন https://example.com)।'
@@ -365,17 +396,60 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
       return;
     }
 
+    const cleanDetails = noteDetails.trim();
+    if (noteCategory === 'note' && !cleanDetails) {
+      setError(isBn ? 'নোটের লেখা লিখুন।' : 'Please write your note content.');
+      return;
+    }
+
     const now = new Date().toISOString();
-    const entry: SecureNote = {
+    const base: SecureNote = {
       id: editingNoteId || generateId('note'),
       title: title.slice(0, 120),
       category: noteCategory,
-      username: noteUsername.trim() ? noteUsername.trim().slice(0, 200) : undefined,
-      secret: noteSecret ? noteSecret.slice(0, 300) : undefined,
-      url: cleanUrl ? cleanUrl.slice(0, 500) : undefined,
-      details: noteDetails.trim() ? noteDetails.trim().slice(0, 1200) : undefined,
       updatedAt: now,
     };
+
+    const opt = (val: string, max: number) => (val.trim() ? val.trim().slice(0, max) : undefined);
+
+    let entry: SecureNote = base;
+    if (noteCategory === 'password') {
+      entry = {
+        ...base,
+        username: opt(noteUsername, 200),
+        secret: noteSecret ? noteSecret.slice(0, 300) : undefined,
+        url: opt(cleanUrl, 500),
+        details: opt(cleanDetails, 1200),
+      };
+    } else if (noteCategory === 'bank') {
+      entry = {
+        ...base,
+        username: opt(noteUsername, 200),
+        accountNumber: opt(noteAccountNumber, 200),
+        routingInfo: opt(noteRoutingInfo, 300),
+        secret: noteSecret ? noteSecret.slice(0, 300) : undefined,
+        details: opt(cleanDetails, 1200),
+      };
+    } else if (noteCategory === 'email') {
+      entry = {
+        ...base,
+        username: opt(noteUsername, 200),
+        secret: noteSecret ? noteSecret.slice(0, 300) : undefined,
+        recoveryInfo: opt(noteRecoveryInfo, 300),
+        details: opt(cleanDetails, 1200),
+      };
+    } else if (noteCategory === 'link') {
+      entry = {
+        ...base,
+        url: opt(cleanUrl, 500),
+        details: opt(cleanDetails, 1200),
+      };
+    } else {
+      entry = {
+        ...base,
+        details: opt(cleanDetails, 1200),
+      };
+    }
 
     const nextNotes = editingNoteId
       ? notes.map((n) => (n.id === editingNoteId ? entry : n))
@@ -400,9 +474,13 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
     setNoteTitle(note.title);
     setNoteCategory(note.category);
     setNoteUsername(note.username ?? '');
+    setNoteAccountNumber(note.accountNumber ?? '');
+    setNoteRoutingInfo(note.routingInfo ?? '');
+    setNoteRecoveryInfo(note.recoveryInfo ?? '');
     setNoteSecret(note.secret ?? '');
     setNoteUrl(note.url ?? '');
     setNoteDetails(note.details ?? '');
+    setShowFormSecret(false);
     setError('');
     setShowForm(true);
   };
@@ -435,20 +513,23 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
     return notes.filter((n) => {
       if (filterCat !== 'all' && n.category !== filterCat) return false;
       if (!q) return true;
-      return `${n.title} ${n.username ?? ''} ${n.url ?? ''} ${n.details ?? ''}`
+      return `${n.title} ${n.username ?? ''} ${n.accountNumber ?? ''} ${n.routingInfo ?? ''} ${n.recoveryInfo ?? ''} ${n.url ?? ''} ${n.details ?? ''}`
         .toLowerCase()
         .includes(q);
     });
   }, [notes, search, filterCat]);
+
+  const categoryOrder: NoteCategory[] = ['password', 'bank', 'email', 'link', 'note'];
 
   const categoryMeta: Record<
     NoteCategory,
     { labelBn: string; labelEn: string; icon: React.ComponentType<{ className?: string }> }
   > = {
     password: { labelBn: 'পাসওয়ার্ড', labelEn: 'Password', icon: KeyRound },
-    bank: { labelBn: 'ব্যাংক তথ্য', labelEn: 'Bank Info', icon: Landmark },
+    bank: { labelBn: 'ব্যাংক তথ্য', labelEn: 'Bank', icon: Landmark },
+    email: { labelBn: 'ইমেইল', labelEn: 'Email', icon: Mail },
     link: { labelBn: 'লিংক', labelEn: 'Link', icon: Link2 },
-    note: { labelBn: 'সাধারণ নোট', labelEn: 'Note', icon: FileText },
+    note: { labelBn: 'নোট', labelEn: 'Note', icon: FileText },
   };
 
   const inputClass =
@@ -892,7 +973,7 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
             <button
               type="button"
               onClick={() => {
-                resetForm();
+                resetForm(filterCat !== 'all' ? filterCat : 'password');
                 setShowForm((p) => !p);
               }}
               className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
@@ -903,7 +984,7 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
           </div>
 
           <div className="flex flex-wrap gap-1.5">
-            {(['all', 'password', 'bank', 'link', 'note'] as const).map((cat) => (
+            {(['all', ...categoryOrder] as const).map((cat) => (
               <button
                 key={cat}
                 type="button"
@@ -930,82 +1011,371 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
               onSubmit={handleSaveNote}
               className="space-y-3 rounded-xl border border-emerald-200/70 bg-neutral-50 p-4 dark:border-emerald-900/60 dark:bg-[#0D1612]"
             >
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
-                    {isBn ? 'শিরোনাম *' : 'Title *'}
-                  </label>
-                  <input
-                    type="text"
-                    value={noteTitle}
-                    onChange={(e) => setNoteTitle(e.target.value)}
-                    placeholder={isBn ? 'যেমন: ব্যাংক লগইন / ওয়েবসাইট' : 'e.g. Bank Login / Portal'}
-                    className={inputClass}
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
-                    {isBn ? 'ধরন' : 'Type'}
-                  </label>
-                  <select
-                    value={noteCategory}
-                    onChange={(e) => setNoteCategory(e.target.value as NoteCategory)}
-                    className={inputClass}
-                  >
-                    <option value="password">{isBn ? 'পাসওয়ার্ড / লগইন' : 'Password / Login'}</option>
-                    <option value="bank">{isBn ? 'ব্যাংক তথ্য' : 'Bank Info'}</option>
-                    <option value="link">{isBn ? 'লিংক / URL' : 'Link / URL'}</option>
-                    <option value="note">{isBn ? 'সাধারণ নোট' : 'General Note'}</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
-                    {isBn ? 'ইউজারনেম / আইডি / একাউন্ট নং' : 'Username / ID / Account No.'}
-                  </label>
-                  <input
-                    type="text"
-                    value={noteUsername}
-                    onChange={(e) => setNoteUsername(e.target.value)}
-                    className={inputClass}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
-                    {isBn ? 'পাসওয়ার্ড / পিন / গোপন কোড' : 'Password / PIN / Secret'}
-                  </label>
-                  <input
-                    type="text"
-                    value={noteSecret}
-                    onChange={(e) => setNoteSecret(e.target.value)}
-                    className={inputClass}
-                  />
-                </div>
-              </div>
+              {/* 5-Type Picker */}
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
-                  {isBn ? 'ওয়েবসাইট লিংক (ঐচ্ছিক)' : 'Website Link (Optional)'}
-                </label>
-                <input
-                  type="text"
-                  value={noteUrl}
-                  onChange={(e) => setNoteUrl(e.target.value)}
-                  placeholder="https://example.com"
-                  className={inputClass}
-                />
+                <p className="mb-1.5 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                  {isBn ? 'কী ধরনের তথ্য রাখবেন?' : 'What are you saving?'}
+                </p>
+                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+                  {categoryOrder.map((cat) => {
+                    const meta = categoryMeta[cat];
+                    const CatIcon = meta.icon;
+                    const active = noteCategory === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          setNoteCategory(cat);
+                          setError('');
+                        }}
+                        className={`flex min-h-[38px] items-center justify-center gap-1 rounded-xl border px-2 text-[11px] font-semibold transition-colors ${
+                          active
+                            ? 'border-emerald-700 bg-emerald-700 text-white dark:border-emerald-600 dark:bg-emerald-600'
+                            : 'border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-200'
+                        }`}
+                      >
+                        <CatIcon className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{isBn ? meta.labelBn : meta.labelEn}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
-                  {isBn ? 'বিস্তারিত / ব্যাংক তথ্য / নোট' : 'Details / Bank Info / Notes'}
-                </label>
-                <textarea
-                  rows={3}
-                  value={noteDetails}
-                  onChange={(e) => setNoteDetails(e.target.value)}
-                  className="w-full rounded-xl border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-100"
-                />
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
+
+              {/* PASSWORD / LOGIN FORM */}
+              {noteCategory === 'password' && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'ওয়েবসাইট / অ্যাপের নাম *' : 'Website / App Name *'}
+                    </label>
+                    <input
+                      type="text"
+                      value={noteTitle}
+                      onChange={(e) => setNoteTitle(e.target.value)}
+                      placeholder={isBn ? 'যেমন: Facebook, bKash App' : 'e.g. Facebook, Portal'}
+                      className={inputClass}
+                      required
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                        {isBn ? 'ইউজারনেম / আইডি / মোবাইল' : 'Username / ID / Phone'}
+                      </label>
+                      <input
+                        type="text"
+                        value={noteUsername}
+                        onChange={(e) => setNoteUsername(e.target.value)}
+                        placeholder={isBn ? 'ইউজারনেম বা আইডি' : 'Enter username or ID'}
+                        className={inputClass}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                        {isBn ? 'পাসওয়ার্ড / পিন' : 'Password / PIN'}
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showFormSecret ? 'text' : 'password'}
+                          value={noteSecret}
+                          onChange={(e) => setNoteSecret(e.target.value)}
+                          placeholder={isBn ? 'পাসওয়ার্ড লিখুন' : 'Enter password'}
+                          className={`${inputClass} pr-9`}
+                          autoComplete="new-password"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowFormSecret((p) => !p)}
+                          aria-label="Toggle password"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                        >
+                          {showFormSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'লগইন লিংক (ঐচ্ছিক)' : 'Website Link (Optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={noteUrl}
+                      onChange={(e) => setNoteUrl(e.target.value)}
+                      placeholder="https://example.com"
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'অতিরিক্ত নোট (ঐচ্ছিক)' : 'Extra Note (Optional)'}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={noteDetails}
+                      onChange={(e) => setNoteDetails(e.target.value)}
+                      placeholder={isBn ? 'সিকিউরিটি প্রশ্ন বা অন্য কিছু...' : 'Security questions, hints, etc.'}
+                      className="w-full rounded-xl border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-100"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* BANK INFO FORM */}
+              {noteCategory === 'bank' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                        {isBn ? 'ব্যাংকের নাম *' : 'Bank Name *'}
+                      </label>
+                      <input
+                        type="text"
+                        value={noteTitle}
+                        onChange={(e) => setNoteTitle(e.target.value)}
+                        placeholder={isBn ? 'যেমন: সোনালী ব্যাংক / ইসলামী ব্যাংক' : 'e.g. City Bank / Al Rajhi'}
+                        className={inputClass}
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                        {isBn ? 'একাউন্ট হোল্ডারের নাম' : 'Account Holder Name'}
+                      </label>
+                      <input
+                        type="text"
+                        value={noteUsername}
+                        onChange={(e) => setNoteUsername(e.target.value)}
+                        placeholder={isBn ? 'পূর্ণ নাম' : 'Full name on account'}
+                        className={inputClass}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                        {isBn ? 'একাউন্ট নম্বর' : 'Account Number'}
+                      </label>
+                      <input
+                        type="text"
+                        value={noteAccountNumber}
+                        onChange={(e) => setNoteAccountNumber(e.target.value)}
+                        placeholder={isBn ? 'যেমন: 1234567890' : 'e.g. 1234567890'}
+                        className={inputClass}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                        {isBn ? 'রাউটিং / শাখা / SWIFT / IBAN' : 'Routing / Branch / SWIFT / IBAN'}
+                      </label>
+                      <input
+                        type="text"
+                        value={noteRoutingInfo}
+                        onChange={(e) => setNoteRoutingInfo(e.target.value)}
+                        placeholder={isBn ? 'শাখা, রাউটিং বা IBAN' : 'Branch, Routing, SWIFT, IBAN'}
+                        className={inputClass}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'কার্ড / ATM পিন বা নেট ব্যাংকিং পাসওয়ার্ড (ঐচ্ছিক)' : 'Card/ATM PIN or Net-Banking Password (Optional)'}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showFormSecret ? 'text' : 'password'}
+                        value={noteSecret}
+                        onChange={(e) => setNoteSecret(e.target.value)}
+                        placeholder={isBn ? 'পিন বা পাসওয়ার্ড' : 'PIN or password'}
+                        className={`${inputClass} pr-9`}
+                        autoComplete="new-password"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowFormSecret((p) => !p)}
+                        aria-label="Toggle secret"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                      >
+                        {showFormSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'অতিরিক্ত ব্যাংক তথ্য (ঐচ্ছিক)' : 'Extra Bank Details (Optional)'}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={noteDetails}
+                      onChange={(e) => setNoteDetails(e.target.value)}
+                      placeholder={isBn ? 'কার্ডের মেয়াদ, হেল্পলাইন বা অন্য নোট...' : 'Card info, helpline, or notes...'}
+                      className="w-full rounded-xl border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-100"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* EMAIL FORM */}
+              {noteCategory === 'email' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                        {isBn ? 'ইমেইলের নাম / লেবেল *' : 'Email Label *'}
+                      </label>
+                      <input
+                        type="text"
+                        value={noteTitle}
+                        onChange={(e) => setNoteTitle(e.target.value)}
+                        placeholder={isBn ? 'যেমন: ব্যক্তিগত Gmail / অফিস মেইল' : 'e.g. Personal Gmail / Work Email'}
+                        className={inputClass}
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                        {isBn ? 'ইমেইল ঠিকানা' : 'Email Address'}
+                      </label>
+                      <input
+                        type="email"
+                        value={noteUsername}
+                        onChange={(e) => setNoteUsername(e.target.value)}
+                        placeholder="example@gmail.com"
+                        className={inputClass}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                        {isBn ? 'ইমেইল পাসওয়ার্ড' : 'Email Password'}
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showFormSecret ? 'text' : 'password'}
+                          value={noteSecret}
+                          onChange={(e) => setNoteSecret(e.target.value)}
+                          placeholder={isBn ? 'পাসওয়ার্ড লিখুন' : 'Enter password'}
+                          className={`${inputClass} pr-9`}
+                          autoComplete="new-password"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowFormSecret((p) => !p)}
+                          aria-label="Toggle password"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                        >
+                          {showFormSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                        {isBn ? 'রিকভারি ফোন / ইমেইল' : 'Recovery Phone / Email'}
+                      </label>
+                      <input
+                        type="text"
+                        value={noteRecoveryInfo}
+                        onChange={(e) => setNoteRecoveryInfo(e.target.value)}
+                        placeholder={isBn ? 'রিকভারি নম্বর বা মেইল' : 'Phone number or backup email'}
+                        className={inputClass}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'অতিরিক্ত নোট / 2FA ব্যাকআপ কোড (ঐচ্ছিক)' : 'Extra Note / 2FA Backup Codes (Optional)'}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={noteDetails}
+                      onChange={(e) => setNoteDetails(e.target.value)}
+                      placeholder={isBn ? 'ব্যাকআপ কোড বা প্রয়োজনীয় তথ্য...' : 'Backup codes or notes...'}
+                      className="w-full rounded-xl border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-100"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* LINK / URL FORM */}
+              {noteCategory === 'link' && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'সাইটের নাম *' : 'Site Name *'}
+                    </label>
+                    <input
+                      type="text"
+                      value={noteTitle}
+                      onChange={(e) => setNoteTitle(e.target.value)}
+                      placeholder={isBn ? 'যেমন: পাসপোর্ট পোর্টাল / অফিস সাইট' : 'e.g. Passport Portal / Work Site'}
+                      className={inputClass}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'ওয়েবসাইট লিংক (URL) *' : 'Website URL *'}
+                    </label>
+                    <input
+                      type="text"
+                      value={noteUrl}
+                      onChange={(e) => setNoteUrl(e.target.value)}
+                      placeholder="https://example.com"
+                      className={inputClass}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'সংক্ষিপ্ত বিবরণ (ঐচ্ছিক)' : 'Short Description (Optional)'}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={noteDetails}
+                      onChange={(e) => setNoteDetails(e.target.value)}
+                      placeholder={isBn ? 'এই লিংকটি কী কাজের...' : 'What this link is for...'}
+                      className="w-full rounded-xl border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-100"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* GENERAL NOTE FORM */}
+              {noteCategory === 'note' && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'শিরোনাম *' : 'Title *'}
+                    </label>
+                    <input
+                      type="text"
+                      value={noteTitle}
+                      onChange={(e) => setNoteTitle(e.target.value)}
+                      placeholder={isBn ? 'নোটের শিরোনাম লিখুন' : 'Enter note title'}
+                      className={inputClass}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'নোটের লেখা *' : 'Note Content *'}
+                    </label>
+                    <textarea
+                      rows={5}
+                      value={noteDetails}
+                      onChange={(e) => setNoteDetails(e.target.value)}
+                      placeholder={isBn ? 'আপনার গোপন নোট এখানে লিখুন...' : 'Write your private note here...'}
+                      className="w-full rounded-xl border border-neutral-200 bg-white px-3 py-2.5 text-xs leading-relaxed text-neutral-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-100"
+                      required
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="submit"
                   className="min-h-[38px] rounded-xl bg-emerald-700 px-5 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
@@ -1106,7 +1476,17 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
                         <div className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 dark:bg-[#121D18]">
                           <div className="min-w-0 truncate">
                             <span className="text-[10px] text-neutral-400">
-                              {isBn ? 'আইডি: ' : 'User: '}
+                              {note.category === 'bank'
+                                ? isBn
+                                  ? 'হোল্ডার: '
+                                  : 'Holder: '
+                                : note.category === 'email'
+                                  ? isBn
+                                    ? 'ইমেইল: '
+                                    : 'Email: '
+                                  : isBn
+                                    ? 'আইডি: '
+                                    : 'User: '}
                             </span>
                             <span className="font-mono font-medium text-neutral-800 dark:text-neutral-200">
                               {note.username}
@@ -1127,11 +1507,67 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
                         </div>
                       )}
 
+                      {note.accountNumber && (
+                        <div className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 dark:bg-[#121D18]">
+                          <div className="min-w-0 truncate">
+                            <span className="text-[10px] text-neutral-400">
+                              {isBn ? 'একাউন্ট নং: ' : 'Account No: '}
+                            </span>
+                            <span className="font-mono font-semibold text-neutral-800 dark:text-neutral-200">
+                              {note.accountNumber}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(`${note.id}-a`, note.accountNumber!)}
+                            aria-label="Copy account number"
+                            className="shrink-0 text-neutral-400 hover:text-emerald-700 dark:hover:text-emerald-400"
+                          >
+                            {copiedKey === `${note.id}-a` ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      )}
+
+                      {note.routingInfo && (
+                        <div className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 dark:bg-[#121D18]">
+                          <div className="min-w-0 truncate">
+                            <span className="text-[10px] text-neutral-400">
+                              {isBn ? 'রাউটিং/শাখা/IBAN: ' : 'Routing/IBAN: '}
+                            </span>
+                            <span className="font-mono font-medium text-neutral-800 dark:text-neutral-200">
+                              {note.routingInfo}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(`${note.id}-r`, note.routingInfo!)}
+                            aria-label="Copy routing info"
+                            className="shrink-0 text-neutral-400 hover:text-emerald-700 dark:hover:text-emerald-400"
+                          >
+                            {copiedKey === `${note.id}-r` ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      )}
+
                       {note.secret && (
                         <div className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 dark:bg-[#121D18]">
                           <div className="min-w-0 truncate">
                             <span className="text-[10px] text-neutral-400">
-                              {isBn ? 'পাসওয়ার্ড: ' : 'Secret: '}
+                              {note.category === 'bank'
+                                ? isBn
+                                  ? 'পিন/পাসওয়ার্ড: '
+                                  : 'PIN/Pwd: '
+                                : isBn
+                                  ? 'পাসওয়ার্ড: '
+                                  : 'Password: '}
                             </span>
                             <span className="font-mono font-semibold text-neutral-900 dark:text-neutral-100">
                               {isSecretVisible ? note.secret : '••••••••'}
@@ -1169,6 +1605,31 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
                               )}
                             </button>
                           </div>
+                        </div>
+                      )}
+
+                      {note.recoveryInfo && (
+                        <div className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 dark:bg-[#121D18]">
+                          <div className="min-w-0 truncate">
+                            <span className="text-[10px] text-neutral-400">
+                              {isBn ? 'রিকভারি: ' : 'Recovery: '}
+                            </span>
+                            <span className="font-medium text-neutral-800 dark:text-neutral-200">
+                              {note.recoveryInfo}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(`${note.id}-rec`, note.recoveryInfo!)}
+                            aria-label="Copy recovery info"
+                            className="shrink-0 text-neutral-400 hover:text-emerald-700 dark:hover:text-emerald-400"
+                          >
+                            {copiedKey === `${note.id}-rec` ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
                         </div>
                       )}
 

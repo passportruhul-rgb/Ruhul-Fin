@@ -408,12 +408,18 @@ export async function saveSettingsToCloud(uid: string, settings: AppSettings): P
             id: String(n.id).slice(0, 64),
             title: String(n.title).trim().slice(0, 120),
             category:
-              n.category === 'password' || n.category === 'bank' || n.category === 'link'
+              n.category === 'password' ||
+              n.category === 'bank' ||
+              n.category === 'email' ||
+              n.category === 'link'
                 ? n.category
                 : 'note',
             username: typeof n.username === 'string' ? n.username.slice(0, 200) : undefined,
             secret: typeof n.secret === 'string' ? n.secret.slice(0, 300) : undefined,
             url: typeof n.url === 'string' ? n.url.slice(0, 500) : undefined,
+            accountNumber: typeof n.accountNumber === 'string' ? n.accountNumber.slice(0, 120) : undefined,
+            routingInfo: typeof n.routingInfo === 'string' ? n.routingInfo.slice(0, 200) : undefined,
+            recoveryInfo: typeof n.recoveryInfo === 'string' ? n.recoveryInfo.slice(0, 200) : undefined,
             details: typeof n.details === 'string' ? n.details.slice(0, 1200) : undefined,
             updatedAt: String(n.updatedAt || new Date().toISOString()).slice(0, 40),
           })
@@ -672,12 +678,18 @@ export async function replaceUserDatabaseInCloud(
               id: String(n.id).slice(0, 64),
               title: String(n.title).trim().slice(0, 120),
               category:
-                n.category === 'password' || n.category === 'bank' || n.category === 'link'
+                n.category === 'password' ||
+                n.category === 'bank' ||
+                n.category === 'email' ||
+                n.category === 'link'
                   ? n.category
                   : 'note',
               username: typeof n.username === 'string' ? n.username.slice(0, 200) : undefined,
               secret: typeof n.secret === 'string' ? n.secret.slice(0, 300) : undefined,
               url: typeof n.url === 'string' ? n.url.slice(0, 500) : undefined,
+              accountNumber: typeof n.accountNumber === 'string' ? n.accountNumber.slice(0, 120) : undefined,
+              routingInfo: typeof n.routingInfo === 'string' ? n.routingInfo.slice(0, 200) : undefined,
+              recoveryInfo: typeof n.recoveryInfo === 'string' ? n.recoveryInfo.slice(0, 200) : undefined,
               details: typeof n.details === 'string' ? n.details.slice(0, 1200) : undefined,
               updatedAt: String(n.updatedAt || new Date().toISOString()).slice(0, 40),
             })
