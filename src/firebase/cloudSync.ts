@@ -185,6 +185,18 @@ export async function loadUserDatabase(
                 )
                 .slice(0, 100)
             : undefined,
+          backupLockPinHash:
+            typeof rawSettings.backupLockPinHash === 'string' && rawSettings.backupLockPinHash.length > 0
+              ? rawSettings.backupLockPinHash
+              : undefined,
+          backupLockPinSalt:
+            typeof rawSettings.backupLockPinSalt === 'string' && rawSettings.backupLockPinSalt.length > 0
+              ? rawSettings.backupLockPinSalt
+              : undefined,
+          otpWebhookUrl:
+            typeof rawSettings.otpWebhookUrl === 'string' && rawSettings.otpWebhookUrl.trim().length > 0
+              ? rawSettings.otpWebhookUrl.trim().slice(0, 400)
+              : undefined,
         }
       : {
           language: 'en',
@@ -425,6 +437,18 @@ export async function saveSettingsToCloud(uid: string, settings: AppSettings): P
             updatedAt: String(n.updatedAt || new Date().toISOString()).slice(0, 40),
           })
         ),
+        backupLockPinHash:
+          typeof settings.backupLockPinHash === 'string' && settings.backupLockPinHash.length > 0
+            ? settings.backupLockPinHash.slice(0, 128)
+            : undefined,
+        backupLockPinSalt:
+          typeof settings.backupLockPinSalt === 'string' && settings.backupLockPinSalt.length > 0
+            ? settings.backupLockPinSalt.slice(0, 64)
+            : undefined,
+        otpWebhookUrl:
+          typeof settings.otpWebhookUrl === 'string' && settings.otpWebhookUrl.trim().length > 0
+            ? settings.otpWebhookUrl.trim().slice(0, 400)
+            : undefined,
         updatedAt: serverTimestamp(),
       })
     );
@@ -696,6 +720,21 @@ export async function replaceUserDatabaseInCloud(
               updatedAt: String(n.updatedAt || new Date().toISOString()).slice(0, 40),
             })
           ),
+          backupLockPinHash:
+            typeof nextDb.settings.backupLockPinHash === 'string' &&
+            nextDb.settings.backupLockPinHash.length > 0
+              ? nextDb.settings.backupLockPinHash.slice(0, 128)
+              : undefined,
+          backupLockPinSalt:
+            typeof nextDb.settings.backupLockPinSalt === 'string' &&
+            nextDb.settings.backupLockPinSalt.length > 0
+              ? nextDb.settings.backupLockPinSalt.slice(0, 64)
+              : undefined,
+          otpWebhookUrl:
+            typeof nextDb.settings.otpWebhookUrl === 'string' &&
+            nextDb.settings.otpWebhookUrl.trim().length > 0
+              ? nextDb.settings.otpWebhookUrl.trim().slice(0, 400)
+              : undefined,
           updatedAt: serverTimestamp(),
         }),
       },

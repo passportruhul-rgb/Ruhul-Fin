@@ -510,6 +510,21 @@ function hydrateDatabase(parsed: Partial<FinanceDatabase>): FinanceDatabase {
             )
             .slice(0, 100)
         : undefined,
+      backupLockPinHash:
+        typeof parsed.settings?.backupLockPinHash === 'string' &&
+        parsed.settings.backupLockPinHash.length > 0
+          ? parsed.settings.backupLockPinHash
+          : undefined,
+      backupLockPinSalt:
+        typeof parsed.settings?.backupLockPinSalt === 'string' &&
+        parsed.settings.backupLockPinSalt.length > 0
+          ? parsed.settings.backupLockPinSalt
+          : undefined,
+      otpWebhookUrl:
+        typeof parsed.settings?.otpWebhookUrl === 'string' &&
+        parsed.settings.otpWebhookUrl.trim().length > 0
+          ? parsed.settings.otpWebhookUrl.trim().slice(0, 400)
+          : undefined,
     },
   };
 }
@@ -820,6 +835,21 @@ export function parseAndValidateBackup(jsonText: string): {
               )
               .slice(0, 100)
           : undefined,
+        backupLockPinHash:
+          typeof parsed.settings?.backupLockPinHash === 'string' &&
+          parsed.settings.backupLockPinHash.length > 0
+            ? parsed.settings.backupLockPinHash
+            : undefined,
+        backupLockPinSalt:
+          typeof parsed.settings?.backupLockPinSalt === 'string' &&
+          parsed.settings.backupLockPinSalt.length > 0
+            ? parsed.settings.backupLockPinSalt
+            : undefined,
+        otpWebhookUrl:
+          typeof parsed.settings?.otpWebhookUrl === 'string' &&
+          parsed.settings.otpWebhookUrl.trim().length > 0
+            ? parsed.settings.otpWebhookUrl.trim().slice(0, 400)
+            : undefined,
       },
     };
     return { valid: true, data: sanitized };

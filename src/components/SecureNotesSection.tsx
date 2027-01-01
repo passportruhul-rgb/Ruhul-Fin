@@ -28,6 +28,7 @@ import {
 import { AppSettings, SecureNote } from '../types/finance';
 import { hashEditPin, verifyEditPin } from '../utils/editLock';
 import { generateId } from '../db/repository';
+import { EmailOtpResetPanel } from './EmailOtpResetPanel';
 import {
   VaultMediaKind,
   VaultMediaRecord,
@@ -959,7 +960,7 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
                   className="flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
                 >
                   <RotateCcw className="h-3 w-3" />
-                  <span>{isBn ? 'মেইল দিয়ে রিসেট' : 'Reset via Email'}</span>
+                  <span>{isBn ? 'OTP দিয়ে রিসেট' : 'Reset via OTP'}</span>
                 </button>
               </div>
             </form>
@@ -1102,150 +1103,42 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
         </form>
       )}
 
-      {/* RESET PASSWORD VIA EMAIL */}
+      {/* RESET NOTES VAULT PASSWORD VIA SEPARATE EMAIL OTP */}
       {vaultView === 'reset' && (
-        <form onSubmit={(e) => void handleResetPassword(e)} className="mt-4 space-y-3">
-          {!resetVerified ? (
-            onVerifyAccountPassword ? (
-              <>
-                <p className="text-xs text-neutral-600 dark:text-neutral-300">
-                  {isBn
-                    ? `ইমেইল (${userEmail}) অ্যাকাউন্টের পাসওয়ার্ড যাচাই করে নোটের নতুন পাসওয়ার্ড সেট করুন।`
-                    : `Verify your email (${userEmail}) account password to reset your Notes password.`}
-                </p>
-                <input
-                  type="password"
-                  value={resetEmailAccountPwd}
-                  onChange={(e) => setResetEmailAccountPwd(e.target.value)}
-                  placeholder={isBn ? 'ইমেইল অ্যাকাউন্ট পাসওয়ার্ড' : 'Account login password'}
-                  className={inputClass}
-                  required
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="min-h-[40px] rounded-xl bg-emerald-700 px-5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 dark:bg-emerald-600"
-                    >
-                      {isBn ? 'যাচাই করুন' : 'Verify'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError('');
-                        setVaultView('locked');
-                      }}
-                      className="min-h-[40px] px-3 text-xs font-medium text-neutral-500"
-                    >
-                      {isBn ? 'বাতিল' : 'Cancel'}
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onSendPasswordReset}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline dark:text-sky-400"
-                  >
-                    <Mail className="h-3.5 w-3.5" />
-                    <span>{isBn ? 'ইমেইলে রিসেট লিংক পাঠান' : 'Send Reset Email'}</span>
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="text-xs text-neutral-600 dark:text-neutral-300">
-                  {settings.notesRecoveryEmail
-                    ? isBn
-                      ? 'সংরক্ষিত রিকভারি ইমেইলটি লিখে নিশ্চিত করুন (অথবা পূর্ণ ইমেইল যাচাইয়ের জন্য ক্লাউড অ্যাকাউন্টে লগইন করুন)।'
-                      : 'Enter your saved recovery email to confirm reset (or sign in to Cloud Mode for full email verification).'
-                    : isBn
-                      ? 'রিসেট করতে ক্লাউড অ্যাকাউন্টে লগইন করুন।'
-                      : 'Sign in to your Cloud account to verify and reset via email.'}
-                </p>
-                {settings.notesRecoveryEmail && (
-                  <input
-                    type="email"
-                    value={resetOfflineEmailConfirm}
-                    onChange={(e) => setResetOfflineEmailConfirm(e.target.value)}
-                    placeholder="example@gmail.com"
-                    className={inputClass}
-                    required
-                  />
-                )}
-                <div className="flex items-center gap-2">
-                  {settings.notesRecoveryEmail && (
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="min-h-[40px] rounded-xl bg-emerald-700 px-5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 dark:bg-emerald-600"
-                    >
-                      {isBn ? 'যাচাই করুন' : 'Confirm Email'}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError('');
-                      setVaultView('locked');
-                    }}
-                    className="min-h-[40px] px-3 text-xs font-medium text-neutral-500"
-                  >
-                    {isBn ? 'ফিরুন' : 'Back'}
-                  </button>
-                </div>
-              </>
-            )
-          ) : (
-            <>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
-                    {isBn ? 'নতুন নোট পাসওয়ার্ড' : 'New Notes Password'}
-                  </label>
-                  <input
-                    type="password"
-                    value={newPwdInput}
-                    onChange={(e) => setNewPwdInput(e.target.value)}
-                    className={inputClass}
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
-                    {isBn ? 'পুনরায় দিন' : 'Confirm Password'}
-                  </label>
-                  <input
-                    type="password"
-                    value={confirmPwdInput}
-                    onChange={(e) => setConfirmPwdInput(e.target.value)}
-                    className={inputClass}
-                    required
-                  />
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="min-h-[40px] rounded-xl bg-emerald-700 px-5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 dark:bg-emerald-600"
-                >
-                  {isBn ? 'নতুন পাসওয়ার্ড সেভ' : 'Save New Password'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setResetVerified(false);
-                    setError('');
-                    setVaultView('locked');
-                  }}
-                  className="min-h-[40px] px-3 text-xs font-medium text-neutral-500"
-                >
-                  {isBn ? 'বাতিল' : 'Cancel'}
-                </button>
-              </div>
-            </>
-          )}
-        </form>
+        <div className="mt-4">
+          <EmailOtpResetPanel
+            scope="notes_vault"
+            defaultEmail={settings.notesRecoveryEmail || userEmail || ''}
+            webhookUrl={settings.otpWebhookUrl}
+            isBn={isBn}
+            onSaveWebhookUrl={(url) => onUpdateSettings({ otpWebhookUrl: url })}
+            onCompleteReset={async (nextPwd) => {
+              try {
+                const { hash, salt } = await hashEditPin(nextPwd);
+                onUpdateSettings({
+                  notesLockPinHash: hash,
+                  notesLockPinSalt: salt,
+                });
+                setResetVerified(false);
+                setError('');
+                setVaultView('unlocked');
+                flashFeedback(
+                  isBn
+                    ? 'নোট ভল্টের পাসওয়ার্ড OTP দিয়ে রিসেট হয়েছে।'
+                    : 'Notes Vault password reset via OTP.'
+                );
+                return null;
+              } catch {
+                return isBn ? 'পাসওয়ার্ড সেভ করা যায়নি।' : 'Could not save new password.';
+              }
+            }}
+            onCancel={() => {
+              setResetVerified(false);
+              setError('');
+              setVaultView('locked');
+            }}
+          />
+        </div>
       )}
 
       {/* UNLOCKED VIEW */}

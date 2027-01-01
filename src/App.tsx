@@ -5,6 +5,7 @@ import {
   reauthenticateWithCredential,
   sendPasswordResetEmail,
   signOut,
+  updatePassword,
   User,
 } from 'firebase/auth';
 import {
@@ -649,6 +650,36 @@ export default function App() {
         err instanceof Error ? err.message : 'Could not send password reset email.',
         'error'
       );
+    }
+  };
+
+  const handleUpdateAccountPassword = async (newPassword: string): Promise<string | null> => {
+    if (!auth.currentUser) {
+      return db.settings.language === 'bn'
+        ? 'প্রথমে মূল অ্যাকাউন্টে লগইন করুন।'
+        : 'Please sign in to your main account first.';
+    }
+    try {
+      await updatePassword(auth.currentUser, newPassword);
+      notify(
+        db.settings.language === 'bn'
+          ? 'মূল আইডির পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে।'
+          : 'Main ID login password updated successfully.',
+        'success'
+      );
+      return null;
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/requires-recent-login') {
+        return db.settings.language === 'bn'
+          ? 'নিরাপত্তার কারণে একবার লগআউট করে আবার লগইন করুন অথবা নিচের "Firebase রিসেট লিংক পাঠান" বাটন ব্যবহার করুন।'
+          : 'For security, sign out and back in once, or use the Firebase Reset Link button below.';
+      }
+      return err instanceof Error
+        ? err.message
+        : db.settings.language === 'bn'
+          ? 'পাসওয়ার্ড আপডেট করা যায়নি।'
+          : 'Could not update password.';
     }
   };
 
@@ -2454,6 +2485,11 @@ export default function App() {
                   userDisplayName={userDisplayName || user?.displayName || 'User'}
                   userEmail={user?.email || ''}
                   onSendPasswordReset={() => void handleSendPasswordReset()}
+                  onUpdateAccountPassword={
+                    storageMode === 'cloud' && user?.email
+                      ? handleUpdateAccountPassword
+                      : undefined
+                  }
                   onVerifyAccountPassword={
                     storageMode === 'cloud' && user?.email
                       ? handleVerifyAccountPassword

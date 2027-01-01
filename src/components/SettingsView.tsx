@@ -48,6 +48,8 @@ import {
 } from '../db/repository';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SecureNotesSection } from './SecureNotesSection';
+import { CloudBackupLockCard } from './CloudBackupLockCard';
+import { EmailOtpResetPanel } from './EmailOtpResetPanel';
 import {
   Account,
   AccountType,
@@ -118,6 +120,7 @@ interface SettingsViewProps {
   userDisplayName: string;
   userEmail: string;
   onSendPasswordReset: () => void;
+  onUpdateAccountPassword?: (newPassword: string) => Promise<string | null>;
   onVerifyAccountPassword?: (password: string) => Promise<boolean>;
   onSignOut: () => void;
 }
@@ -161,6 +164,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   userDisplayName,
   userEmail,
   onSendPasswordReset,
+  onUpdateAccountPassword,
   onVerifyAccountPassword,
   onSignOut,
 }) => {
@@ -184,6 +188,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [editingBackupInfo, setEditingBackupInfo] = useState(false);
   const [showBackupDetails, setShowBackupDetails] = useState(false);
   const [showSecurityDetails, setShowSecurityDetails] = useState(false);
+  const [showMainIdOtpReset, setShowMainIdOtpReset] = useState(false);
+  const [backupUnlocked, setBackupUnlocked] = useState(false);
   const [draftDriveEmail, setDraftDriveEmail] = useState('');
   const [draftDriveFolder, setDraftDriveFolder] = useState('');
   const [hiddenSections, setHiddenSections] = useState<SettingsHiddenSections>(() =>
@@ -913,12 +919,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={onSendPasswordReset}
+                onClick={() => setShowMainIdOtpReset((p) => !p)}
                 className="flex min-h-[42px] items-center gap-2 rounded-xl border border-neutral-200 bg-white px-3.5 text-xs font-semibold text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
               >
                 <KeyRound className="h-3.5 w-3.5" />
                 <span className="whitespace-nowrap">
-                  {settings.language === 'bn' ? 'পাসওয়ার্ড রিসেট' : 'Reset Password'}
+                  {settings.language === 'bn' ? 'আইডি পাসওয়ার্ড রিসেট (OTP)' : 'Reset ID Password (OTP)'}
                 </span>
               </button>
               <button
@@ -934,6 +940,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </>
           )}
         </div>
+        {storageMode === 'cloud' && showMainIdOtpReset && onUpdateAccountPassword && (
+          <div className="w-full basis-full pt-2">
+            <EmailOtpResetPanel
+              scope="main_login"
+              defaultEmail={userEmail || settings.notesRecoveryEmail || ''}
+              webhookUrl={settings.otpWebhookUrl}
+              isBn={isBn}
+              onSaveWebhookUrl={(url) => onUpdateSettings({ otpWebhookUrl: url })}
+              onCompleteReset={async (nextPwd) => {
+                const err = await onUpdateAccountPassword(nextPwd);
+                if (!err) setShowMainIdOtpReset(false);
+                return err;
+              }}
+              onCancel={() => setShowMainIdOtpReset(false)}
+              fallbackLabel={
+                isBn
+                  ? 'অথবা Firebase রিসেট লিংক ইমেইলে পাঠান (লগআউট অবস্থায় বা জরুরি রিসেটের জন্য)'
+                  : 'Or send Firebase reset link to email (free built-in fallback)'
+              }
+              onFallback={onSendPasswordReset}
+            />
+          </div>
+        )}
       </section>
 
       {/* Group 02: Display & Preferences */}
@@ -2451,51 +2480,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
           </div>
-          <div className="mt-4 flex flex-wrap gap-2.5">
-            <button
-              type="button"
-              onClick={() => void onExportJson()}
-              className="flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
-            >
-              <Download className="h-4 w-4 shrink-0" />
-              <span className="whitespace-nowrap">
-                {settings.language === 'bn'
-                  ? 'ফোন / Google Drive-এ ব্যাকাপ'
-                  : 'Backup to Phone / Drive'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="flex min-h-[44px] items-center gap-2 rounded-xl border border-neutral-200 bg-white px-4 text-xs font-semibold text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
-            >
-              <Upload className="h-4 w-4 shrink-0" />
-              <span className="whitespace-nowrap">
-                {settings.language === 'bn'
-                  ? 'ব্যাকাপ ফাইল থেকে রিস্টোর'
-                  : 'Restore from Backup File'}
-              </span>
-            </button>
-            {canShareLastBackup && onShareLastBackup && (
+          <CloudBackupLockCard
+            settings={settings}
+            isBn={isBn}
+            userEmail={userEmail}
+            isUnlocked={backupUnlocked}
+            onUnlockedChange={setBackupUnlocked}
+            onUpdateSettings={onUpdateSettings}
+          />
+          {(!(settings.backupLockPinHash && settings.backupLockPinSalt) || backupUnlocked) && (
+            <div className="mt-4 flex flex-wrap gap-2.5">
               <button
                 type="button"
-                onClick={() => void onShareLastBackup()}
-                className="flex min-h-[44px] items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+                onClick={() => void onExportJson()}
+                className="flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
               >
-                <Share2 className="h-4 w-4 shrink-0" />
+                <Download className="h-4 w-4 shrink-0" />
                 <span className="whitespace-nowrap">
-                  {settings.language === 'bn' ? 'Google Drive-এ শেয়ার' : 'Share to Drive'}
+                  {settings.language === 'bn'
+                    ? 'ফোন / Google Drive-এ ব্যাকাপ'
+                    : 'Backup to Phone / Drive'}
                 </span>
               </button>
-            )}
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json,application/json,text/plain,*/*"
-              onChange={handleFileChange}
-              className="hidden"
-            />
-          </div>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex min-h-[44px] items-center gap-2 rounded-xl border border-neutral-200 bg-white px-4 text-xs font-semibold text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+              >
+                <Upload className="h-4 w-4 shrink-0" />
+                <span className="whitespace-nowrap">
+                  {settings.language === 'bn'
+                    ? 'ব্যাকাপ ফাইল থেকে রিস্টোর'
+                    : 'Restore from Backup File'}
+                </span>
+              </button>
+              {canShareLastBackup && onShareLastBackup && (
+                <button
+                  type="button"
+                  onClick={() => void onShareLastBackup()}
+                  className="flex min-h-[44px] items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+                >
+                  <Share2 className="h-4 w-4 shrink-0" />
+                  <span className="whitespace-nowrap">
+                    {settings.language === 'bn' ? 'Google Drive-এ শেয়ার' : 'Share to Drive'}
+                  </span>
+                </button>
+              )}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json,text/plain,*/*"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+            </div>
+          )}
 
           {/* Optional Auto-Backup Schedule (rewrites single fixed file) */}
           <div className="mt-5 border-t border-neutral-100 pt-4 dark:border-neutral-800">
@@ -2736,11 +2775,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             : 'Verify your current PIN and set a new one.'
                           : resetVerifiedForNewPin
                             ? isBn
-                              ? 'একাউন্ট যাচাই সফল হয়েছে। এখন নতুন পিন/পাসওয়ার্ড দিন।'
-                              : 'Account verified. Enter your new PIN or password.'
+                              ? 'যাচাই সফল হয়েছে। এখন নতুন পিন/পাসওয়ার্ড দিন।'
+                              : 'Verified. Enter your new PIN or password.'
                             : isBn
-                              ? 'নিজস্ব মেইল সার্ভার না থাকায় সরাসরি ৬ ডিজিট OTP ইমেইল পাঠানো যায় না। এর পরিবর্তে আপনার ক্লাউড একাউন্ট পাসওয়ার্ড যাচাই করে পিন রিসেট করতে পারবেন।'
-                              : 'Because this static web app has no private mail server, it cannot send a custom 6-digit OTP email. Instead, verify your Cloud account password to reset your PIN.'}
+                              ? 'ইমেইলে ৬-সংখ্যার OTP কোড নিয়ে শুধু এডিট লকের পিন/পাসওয়ার্ড রিসেট করুন (মূল আইডি বা ভল্ট পাসওয়ার্ড বদলাবে না)।'
+                              : 'Reset only your Edit Lock PIN using a 6-digit email OTP (does not affect your Main ID or Vault password).'}
                   </p>
                 </div>
                 <button
@@ -2753,84 +2792,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </button>
               </div>
 
-              <form onSubmit={(e) => void handlePinModalSubmit(e)} className="space-y-3.5">
-                {(pinModalMode === 'verify_toggle' || pinModalMode === 'change_pin') && (
-                  <div>
-                    <label
-                      htmlFor="edit-lock-current-pin"
-                      className="mb-1.5 block text-xs font-semibold text-neutral-700 dark:text-neutral-200"
-                    >
-                      {isBn ? 'বর্তমান পিন / পাসওয়ার্ড' : 'Current PIN / Password'}
-                    </label>
-                    <input
-                      id="edit-lock-current-pin"
-                      type="password"
-                      autoComplete="current-password"
-                      value={pinCurrentInput}
-                      onChange={(e) => setPinCurrentInput(e.target.value)}
-                      placeholder={isBn ? 'পিন লিখুন...' : 'Enter PIN...'}
-                      className="min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3.5 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
-                      autoFocus
-                      required
-                    />
-                  </div>
-                )}
+              {pinModalMode === 'reset_pin' && !resetVerifiedForNewPin ? (
+                <EmailOtpResetPanel
+                  scope="edit_lock"
+                  defaultEmail={settings.notesRecoveryEmail || userEmail || ''}
+                  webhookUrl={settings.otpWebhookUrl}
+                  isBn={isBn}
+                  onSaveWebhookUrl={(url) => onUpdateSettings({ otpWebhookUrl: url })}
+                  onCompleteReset={async (nextPwd) => {
+                    try {
+                      const { hash, salt } = await hashEditPin(nextPwd);
+                      onUpdateSettings({
+                        editLockPinHash: hash,
+                        editLockPinSalt: salt,
+                      });
+                      setPinModalMode(null);
+                      setResetVerifiedForNewPin(false);
+                      setPinFeedback(
+                        isBn
+                          ? 'এডিট লক পিন OTP দিয়ে রিসেট হয়েছে।'
+                          : 'Edit Lock PIN reset via OTP.'
+                      );
+                      return null;
+                    } catch {
+                      return isBn ? 'পিন সেভ করা যায়নি।' : 'Could not save PIN.';
+                    }
+                  }}
+                  onCancel={closePinModal}
+                />
+              ) : (
+                <form onSubmit={(e) => void handlePinModalSubmit(e)} className="space-y-3.5">
+                  {(pinModalMode === 'verify_toggle' || pinModalMode === 'change_pin') && (
+                    <div>
+                      <label
+                        htmlFor="edit-lock-current-pin"
+                        className="mb-1.5 block text-xs font-semibold text-neutral-700 dark:text-neutral-200"
+                      >
+                        {isBn ? 'বর্তমান পিন / পাসওয়ার্ড' : 'Current PIN / Password'}
+                      </label>
+                      <input
+                        id="edit-lock-current-pin"
+                        type="password"
+                        autoComplete="current-password"
+                        value={pinCurrentInput}
+                        onChange={(e) => setPinCurrentInput(e.target.value)}
+                        placeholder={isBn ? 'পিন লিখুন...' : 'Enter PIN...'}
+                        className="min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3.5 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
+                        autoFocus
+                        required
+                      />
+                    </div>
+                  )}
 
-                {pinModalMode === 'reset_pin' && !resetVerifiedForNewPin && (
-                  <div className="space-y-3">
-                    {onVerifyAccountPassword ? (
-                      <>
-                        <div className="rounded-xl border border-sky-200 bg-sky-50/80 px-3 py-2 text-xs text-sky-900 dark:border-sky-900/70 dark:bg-sky-950/40 dark:text-sky-200">
-                          <span className="font-semibold">
-                            {isBn ? 'একাউন্ট ইমেইল: ' : 'Account email: '}
-                          </span>
-                          <span className="break-all font-mono">{userEmail}</span>
-                        </div>
-                        <div>
-                          <label
-                            htmlFor="edit-lock-account-password"
-                            className="mb-1.5 block text-xs font-semibold text-neutral-700 dark:text-neutral-200"
-                          >
-                            {isBn ? 'ক্লাউড একাউন্ট লগইন পাসওয়ার্ড' : 'Cloud Account Login Password'}
-                          </label>
-                          <input
-                            id="edit-lock-account-password"
-                            type="password"
-                            autoComplete="current-password"
-                            value={resetAccountPassword}
-                            onChange={(e) => setResetAccountPassword(e.target.value)}
-                            placeholder={isBn ? 'আপনার লগইন পাসওয়ার্ড...' : 'Your login password...'}
-                            className="min-h-[44px] w-full rounded-xl border border-neutral-200 bg-white px-3.5 text-sm text-neutral-900 outline-none focus:border-emerald-600 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-100"
-                            autoFocus
-                            required
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={onSendPasswordReset}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
-                        >
-                          <Mail className="h-3.5 w-3.5" />
-                          <span>
-                            {isBn
-                              ? 'লগইন পাসওয়ার্ড ভুলে গেছেন? ইমেইলে রিসেট লিংক পাঠান'
-                              : 'Forgot login password? Send reset link to email'}
-                          </span>
-                        </button>
-                      </>
-                    ) : (
-                      <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200">
-                        {isBn
-                          ? 'আপনি এখন অফলাইন মোডে আছেন। ইমেইল-ভিত্তিক পিন রিসেট ব্যবহার করতে সেটিংসের উপরের অংশ থেকে ক্লাউড একাউন্টে লগইন করুন।'
-                          : 'You are currently in Offline Mode. Sign in to your Cloud account at the top of Settings to reset your PIN with your account email & password.'}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {(pinModalMode === 'setup' ||
-                  pinModalMode === 'change_pin' ||
-                  (pinModalMode === 'reset_pin' && resetVerifiedForNewPin)) && (
+                  {(pinModalMode === 'setup' ||
+                    pinModalMode === 'change_pin' ||
+                    (pinModalMode === 'reset_pin' && resetVerifiedForNewPin)) && (
                   <>
                     <div>
                       <label
@@ -2877,7 +2893,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onClick={() => openPinModal('reset_pin')}
                     className="text-xs font-semibold text-amber-700 hover:underline dark:text-amber-400"
                   >
-                    {isBn ? 'পিন ভুলে গেছেন? রিসেট করুন' : 'Forgot PIN? Reset it'}
+                    {isBn ? 'পিন ভুলে গেছেন? OTP দিয়ে রিসেট করুন' : 'Forgot PIN? Reset via OTP'}
                   </button>
                 )}
 
@@ -2887,8 +2903,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                 )}
 
-                <div className="flex items-center gap-2.5 pt-1">
-                  {!(pinModalMode === 'reset_pin' && !resetVerifiedForNewPin && !onVerifyAccountPassword) && (
+                {!(pinModalMode === 'reset_pin' && !resetVerifiedForNewPin) && (
+                  <div className="flex items-center gap-2.5 pt-1">
                     <button
                       type="submit"
                       disabled={pinBusy}
@@ -2898,25 +2914,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         ? isBn
                           ? 'যাচাই হচ্ছে...'
                           : 'Verifying...'
-                        : pinModalMode === 'reset_pin' && !resetVerifiedForNewPin
-                          ? isBn
-                            ? 'পাসওয়ার্ড যাচাই করুন'
-                            : 'Verify Password'
-                          : isBn
-                            ? 'নিশ্চিত করুন'
-                            : 'Confirm'}
+                        : isBn
+                          ? 'নিশ্চিত করুন'
+                          : 'Confirm'}
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={closePinModal}
-                    disabled={pinBusy}
-                    className="min-h-[44px] rounded-xl border border-neutral-200 px-4 text-sm font-medium text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                  >
-                    {t.actions.cancel}
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={closePinModal}
+                      disabled={pinBusy}
+                      className="min-h-[44px] rounded-xl border border-neutral-200 px-4 text-sm font-medium text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                    >
+                      {t.actions.cancel}
+                    </button>
+                  </div>
+                )}
               </form>
+              )}
             </div>
           </div>,
           document.body

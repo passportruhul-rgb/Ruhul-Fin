@@ -61,7 +61,7 @@ service cloud.firestore {
 
     function isValidSettings(data, userId) {
       return data.keys().hasAll(['ownerId', 'language', 'theme', 'currencyDisplay', 'defaultCurrency', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'language', 'theme', 'currencyDisplay', 'defaultCurrency', 'overviewCurrencies', 'overviewMaxCurrencies', 'overviewHiddenAccountIds', 'overviewSummaryCurrency', 'editLockEnabled', 'editLockPinHash', 'editLockPinSalt', 'accountOrderIds', 'categoryOrderIds', 'notesLockPinHash', 'notesLockPinSalt', 'notesRecoveryEmail', 'secureNotes', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'language', 'theme', 'currencyDisplay', 'defaultCurrency', 'overviewCurrencies', 'overviewMaxCurrencies', 'overviewHiddenAccountIds', 'overviewSummaryCurrency', 'editLockEnabled', 'editLockPinHash', 'editLockPinSalt', 'accountOrderIds', 'categoryOrderIds', 'notesLockPinHash', 'notesLockPinSalt', 'notesRecoveryEmail', 'secureNotes', 'backupLockPinHash', 'backupLockPinSalt', 'otpWebhookUrl', 'updatedAt'])
         && data.ownerId == userId
         && (data.language == 'en' || data.language == 'bn')
         && (data.theme == 'light' || data.theme == 'dark')
@@ -80,6 +80,9 @@ service cloud.firestore {
         && (!('notesLockPinSalt' in data) || (data.notesLockPinSalt is string && data.notesLockPinSalt.size() <= 64))
         && (!('notesRecoveryEmail' in data) || (data.notesRecoveryEmail is string && data.notesRecoveryEmail.size() <= 160))
         && (!('secureNotes' in data) || (data.secureNotes is list && data.secureNotes.size() <= 100))
+        && (!('backupLockPinHash' in data) || (data.backupLockPinHash is string && data.backupLockPinHash.size() <= 128))
+        && (!('backupLockPinSalt' in data) || (data.backupLockPinSalt is string && data.backupLockPinSalt.size() <= 64))
+        && (!('otpWebhookUrl' in data) || (data.otpWebhookUrl is string && data.otpWebhookUrl.size() <= 400))
         && data.updatedAt is timestamp;
     }
 
@@ -195,7 +198,7 @@ service cloud.firestore {
           && isValidSettings(incoming(), userId)
           && incoming().ownerId == existing().ownerId
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['language', 'theme', 'currencyDisplay', 'defaultCurrency', 'overviewCurrencies', 'overviewMaxCurrencies', 'overviewHiddenAccountIds', 'overviewSummaryCurrency', 'editLockEnabled', 'editLockPinHash', 'editLockPinSalt', 'accountOrderIds', 'categoryOrderIds', 'notesLockPinHash', 'notesLockPinSalt', 'notesRecoveryEmail', 'secureNotes', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['language', 'theme', 'currencyDisplay', 'defaultCurrency', 'overviewCurrencies', 'overviewMaxCurrencies', 'overviewHiddenAccountIds', 'overviewSummaryCurrency', 'editLockEnabled', 'editLockPinHash', 'editLockPinSalt', 'accountOrderIds', 'categoryOrderIds', 'notesLockPinHash', 'notesLockPinSalt', 'notesRecoveryEmail', 'secureNotes', 'backupLockPinHash', 'backupLockPinSalt', 'otpWebhookUrl', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(userId);
       }
 

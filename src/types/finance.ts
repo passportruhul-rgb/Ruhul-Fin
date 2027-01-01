@@ -174,6 +174,9 @@ export interface AppSettings {
   notesLockPinSalt?: string; // Random hex salt for Secure Notes vault password
   notesRecoveryEmail?: string; // Optional recovery email shown for password reset
   secureNotes?: SecureNote[]; // Protected Notes vault entries
+  backupLockPinHash?: string; // SHA-256 salted hash of separate Cloud Backup password
+  backupLockPinSalt?: string; // Random hex salt for Cloud Backup password
+  otpWebhookUrl?: string; // Optional user-owned Google Apps Script Web App URL for free 6-digit email OTP
 }
 
 export interface FinanceDatabase {
