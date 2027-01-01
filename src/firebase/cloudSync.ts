@@ -411,7 +411,8 @@ export async function saveSettingsToCloud(uid: string, settings: AppSettings): P
               n.category === 'password' ||
               n.category === 'bank' ||
               n.category === 'email' ||
-              n.category === 'link'
+              n.category === 'link' ||
+              n.category === 'media'
                 ? n.category
                 : 'note',
             username: typeof n.username === 'string' ? n.username.slice(0, 200) : undefined,
@@ -681,7 +682,8 @@ export async function replaceUserDatabaseInCloud(
                 n.category === 'password' ||
                 n.category === 'bank' ||
                 n.category === 'email' ||
-                n.category === 'link'
+                n.category === 'link' ||
+                n.category === 'media'
                   ? n.category
                   : 'note',
               username: typeof n.username === 'string' ? n.username.slice(0, 200) : undefined,

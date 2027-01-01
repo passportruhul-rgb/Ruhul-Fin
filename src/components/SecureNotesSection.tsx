@@ -1,28 +1,52 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   Copy,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
   FileText,
+  ImagePlus,
   KeyRound,
   Landmark,
   Link2,
   Lock,
   Mail,
   Pencil,
+  Play,
   Plus,
   RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
   Unlock,
+  Video,
   X,
 } from 'lucide-react';
 import { AppSettings, SecureNote } from '../types/finance';
 import { hashEditPin, verifyEditPin } from '../utils/editLock';
 import { generateId } from '../db/repository';
+import {
+  VaultMediaKind,
+  VaultMediaRecord,
+  MAX_VAULT_FILE_BYTES,
+  classifyMediaFile,
+  deleteVaultMediaById,
+  deleteVaultMediaByNoteId,
+  exportVaultMediaToDevice,
+  formatFileSize,
+  getAllVaultMedia,
+  saveVaultMedia,
+} from '../utils/noteMediaStore';
+
+interface PendingMediaFile {
+  tempId: string;
+  file: File;
+  kind: VaultMediaKind;
+  previewUrl: string;
+}
 
 interface SecureNotesSectionProps {
   settings: AppSettings;
@@ -101,6 +125,93 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  // Private in-app photo/video state (strictly loaded ONLY while unlocked)
+  const [mediaRecords, setMediaRecords] = useState<VaultMediaRecord[]>([]);
+  const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
+  const [pendingFiles, setPendingFiles] = useState<PendingMediaFile[]>([]);
+  const [removeMediaIds, setRemoveMediaIds] = useState<string[]>([]);
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const [viewerMediaId, setViewerMediaId] = useState<string | null>(null);
+  const [confirmDeleteMediaId, setConfirmDeleteMediaId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingFilesRef = useRef<PendingMediaFile[]>([]);
+  const mediaUrlsRef = useRef<Record<string, string>>({});
+
+  useEffect(() => {
+    pendingFilesRef.current = pendingFiles;
+  }, [pendingFiles]);
+
+  useEffect(() => {
+    mediaUrlsRef.current = mediaUrls;
+  }, [mediaUrls]);
+
+  const clearPendingFiles = useCallback(() => {
+    setPendingFiles((prev) => {
+      for (const item of prev) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+      return [];
+    });
+  }, []);
+
+  const clearLoadedMedia = useCallback(() => {
+    setMediaUrls((prev) => {
+      for (const url of Object.values(prev)) {
+        URL.revokeObjectURL(url);
+      }
+      return {};
+    });
+    setMediaRecords([]);
+    setViewerMediaId(null);
+    setConfirmDeleteMediaId(null);
+  }, []);
+
+  // Load media records only while unlocked; wipe & revoke URLs when locked
+  useEffect(() => {
+    if (vaultView !== 'unlocked') {
+      clearLoadedMedia();
+      clearPendingFiles();
+      setRemoveMediaIds([]);
+      return;
+    }
+
+    let cancelled = false;
+    void getAllVaultMedia()
+      .then((records) => {
+        if (cancelled) return;
+        const nextUrls: Record<string, string> = {};
+        for (const rec of records) {
+          nextUrls[rec.id] = URL.createObjectURL(rec.blob);
+        }
+        setMediaUrls((prev) => {
+          for (const url of Object.values(prev)) {
+            URL.revokeObjectURL(url);
+          }
+          return nextUrls;
+        });
+        setMediaRecords(records);
+      })
+      .catch(() => {
+        // IndexedDB may be unavailable in restricted contexts
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [vaultView, clearLoadedMedia, clearPendingFiles]);
+
+  // Revoke any remaining blob URLs on unmount
+  useEffect(() => {
+    return () => {
+      for (const url of Object.values(mediaUrlsRef.current)) {
+        URL.revokeObjectURL(url);
+      }
+      for (const item of pendingFilesRef.current) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    };
+  }, []);
+
   // Auto-lock vault when user backgrounds or closes the app
   useEffect(() => {
     const lockVault = () => {
@@ -115,6 +226,9 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
       setShowFormSecret(false);
       setShowForm(false);
       setConfirmDeleteId(null);
+      setRemoveMediaIds([]);
+      clearLoadedMedia();
+      clearPendingFiles();
       setError('');
     };
     const handleVisibility = () => {
@@ -126,7 +240,7 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', lockVault);
     };
-  }, []);
+  }, [clearLoadedMedia, clearPendingFiles]);
 
   const flashFeedback = (msg: string) => {
     setFeedback(msg);
@@ -147,7 +261,107 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
     setNoteUrl('');
     setNoteDetails('');
     setShowFormSecret(false);
+    setRemoveMediaIds([]);
+    clearPendingFiles();
+    if (fileInputRef.current) fileInputRef.current.value = '';
     setError('');
+  };
+
+  const reloadVaultMedia = async () => {
+    const records = await getAllVaultMedia();
+    const nextUrls: Record<string, string> = {};
+    for (const rec of records) {
+      nextUrls[rec.id] = URL.createObjectURL(rec.blob);
+    }
+    setMediaUrls((prev) => {
+      for (const url of Object.values(prev)) {
+        URL.revokeObjectURL(url);
+      }
+      return nextUrls;
+    });
+    setMediaRecords(records);
+  };
+
+  const handlePickMediaFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (fileList.length === 0) return;
+
+    const added: PendingMediaFile[] = [];
+    let skipped = 0;
+    let oversized = 0;
+
+    for (const file of fileList) {
+      const kind = classifyMediaFile(file);
+      if (!kind) {
+        skipped += 1;
+        continue;
+      }
+      if (file.size > MAX_VAULT_FILE_BYTES) {
+        oversized += 1;
+        continue;
+      }
+      added.push({
+        tempId: generateId('tmp'),
+        file,
+        kind,
+        previewUrl: URL.createObjectURL(file),
+      });
+    }
+
+    if (added.length > 0) {
+      setPendingFiles((prev) => [...prev, ...added]);
+    }
+    if (oversized > 0) {
+      setError(
+        isBn
+          ? `${oversized}টি ফাইল ১০০ MB-এর বেশি হওয়ায় বাদ দেওয়া হয়েছে।`
+          : `${oversized} file(s) exceeded the 100 MB limit and were skipped.`
+      );
+    } else if (skipped > 0) {
+      setError(
+        isBn
+          ? 'শুধু ফটো বা ভিডিও ফাইল নির্বাচন করুন।'
+          : 'Please select only photo or video files.'
+      );
+    } else {
+      setError('');
+    }
+  };
+
+  const handleRemovePendingFile = (tempId: string) => {
+    setPendingFiles((prev) => {
+      const target = prev.find((p) => p.tempId === tempId);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.tempId !== tempId);
+    });
+  };
+
+  const handleToggleRemoveExistingMedia = (mediaId: string) => {
+    setRemoveMediaIds((prev) =>
+      prev.includes(mediaId) ? prev.filter((id) => id !== mediaId) : [...prev, mediaId]
+    );
+  };
+
+  const handleDeleteSingleMedia = async (mediaId: string) => {
+    try {
+      await deleteVaultMediaById(mediaId);
+      setViewerMediaId((prev) => (prev === mediaId ? null : prev));
+      setConfirmDeleteMediaId(null);
+      await reloadVaultMedia();
+      flashFeedback(isBn ? 'ফাইলটি মুছে ফেলা হয়েছে।' : 'Media removed from vault.');
+    } catch {
+      setError(isBn ? 'ফাইলটি মুছে ফেলা যায়নি।' : 'Could not delete media file.');
+    }
+  };
+
+  const handleExportMedia = async (record: VaultMediaRecord) => {
+    try {
+      await exportVaultMediaToDevice(record);
+      flashFeedback(isBn ? 'ফাইলটি ডিভাইসে সেভ হয়েছে।' : 'Saved back to device.');
+    } catch {
+      setError(isBn ? 'ফাইলটি এক্সপোর্ট করা যায়নি।' : 'Could not export media file.');
+    }
   };
 
   const handleSetupPassword = async (e: React.FormEvent) => {
@@ -357,7 +571,7 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
     }
   };
 
-  const handleSaveNote = (e: React.FormEvent) => {
+  const handleSaveNote = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     const title = noteTitle.trim();
@@ -402,9 +616,22 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
       return;
     }
 
+    const keptExistingCount = editingNoteId
+      ? mediaRecords.filter((m) => m.noteId === editingNoteId && !removeMediaIds.includes(m.id)).length
+      : 0;
+    if (noteCategory === 'media' && keptExistingCount === 0 && pendingFiles.length === 0) {
+      setError(
+        isBn
+          ? 'অন্তত একটি ফটো বা ভিডিও নির্বাচন করুন।'
+          : 'Please select at least one photo or video.'
+      );
+      return;
+    }
+
     const now = new Date().toISOString();
+    const noteId = editingNoteId || generateId('note');
     const base: SecureNote = {
-      id: editingNoteId || generateId('note'),
+      id: noteId,
       title: title.slice(0, 120),
       category: noteCategory,
       updatedAt: now,
@@ -451,22 +678,64 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
       };
     }
 
-    const nextNotes = editingNoteId
-      ? notes.map((n) => (n.id === editingNoteId ? entry : n))
-      : [entry, ...notes];
+    setMediaBusy(true);
+    try {
+      const hasMediaOps = pendingFiles.length > 0 || removeMediaIds.length > 0;
+      if (removeMediaIds.length > 0) {
+        for (const mid of removeMediaIds) {
+          await deleteVaultMediaById(mid);
+        }
+      }
+      if (pendingFiles.length > 0) {
+        for (const item of pendingFiles) {
+          const mimeType =
+            item.file.type || (item.kind === 'video' ? 'video/mp4' : 'image/jpeg');
+          await saveVaultMedia({
+            id: generateId('med'),
+            noteId,
+            kind: item.kind,
+            mimeType,
+            name: item.file.name || `${item.kind}_${Date.now()}`,
+            size: item.file.size,
+            createdAt: new Date().toISOString(),
+            blob: item.file,
+          });
+        }
+      }
+      if (hasMediaOps) {
+        await reloadVaultMedia();
+      }
 
-    onUpdateSettings({ secureNotes: nextNotes.slice(0, 100) });
-    resetForm();
-    setShowForm(false);
-    flashFeedback(
-      editingNoteId
-        ? isBn
-          ? 'নোট আপডেট হয়েছে।'
-          : 'Note updated.'
-        : isBn
-          ? 'নতুন নোট সেভ হয়েছে।'
-          : 'Note saved securely.'
-    );
+      const nextNotes = editingNoteId
+        ? notes.map((n) => (n.id === editingNoteId ? entry : n))
+        : [entry, ...notes];
+
+      onUpdateSettings({ secureNotes: nextNotes.slice(0, 100) });
+      const addedMediaCount = pendingFiles.length;
+      resetForm();
+      setShowForm(false);
+      flashFeedback(
+        addedMediaCount > 0
+          ? isBn
+            ? `সেভ হয়েছে (${addedMediaCount}টি ফাইল অ্যাপে জমা আছে—চাইলে গ্যালারি থেকে মূল ফাইল মুছে দিন)।`
+            : `Saved (${addedMediaCount} file(s) stored in app—delete originals from gallery if desired).`
+          : editingNoteId
+            ? isBn
+              ? 'নোট আপডেট হয়েছে।'
+              : 'Note updated.'
+            : isBn
+              ? 'নতুন নোট সেভ হয়েছে।'
+              : 'Note saved securely.'
+      );
+    } catch {
+      setError(
+        isBn
+          ? 'ফটো/ভিডিও সেভ করা যায়নি। ফোনের স্টোরেজ জায়গা যাচাই করুন।'
+          : 'Could not save photo/video. Please check available device storage.'
+      );
+    } finally {
+      setMediaBusy(false);
+    }
   };
 
   const handleEditNote = (note: SecureNote) => {
@@ -481,6 +750,8 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
     setNoteUrl(note.url ?? '');
     setNoteDetails(note.details ?? '');
     setShowFormSecret(false);
+    setRemoveMediaIds([]);
+    clearPendingFiles();
     setError('');
     setShowForm(true);
   };
@@ -488,6 +759,11 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
   const handleDeleteNote = (id: string) => {
     const nextNotes = notes.filter((n) => n.id !== id);
     onUpdateSettings({ secureNotes: nextNotes });
+    void deleteVaultMediaByNoteId(id)
+      .then(() => reloadVaultMedia())
+      .catch(() => {
+        // Ignore cleanup failure
+      });
     setConfirmDeleteId(null);
     if (editingNoteId === id) {
       resetForm();
@@ -508,18 +784,33 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
     }
   };
 
+  const mediaByNoteId = useMemo(() => {
+    const map: Record<string, VaultMediaRecord[]> = {};
+    for (const rec of mediaRecords) {
+      if (!map[rec.noteId]) map[rec.noteId] = [];
+      map[rec.noteId].push(rec);
+    }
+    return map;
+  }, [mediaRecords]);
+
+  const viewerRecord = useMemo(
+    () => (viewerMediaId ? mediaRecords.find((m) => m.id === viewerMediaId) ?? null : null),
+    [viewerMediaId, mediaRecords]
+  );
+
   const filteredNotes = useMemo(() => {
     const q = search.trim().toLowerCase();
     return notes.filter((n) => {
       if (filterCat !== 'all' && n.category !== filterCat) return false;
       if (!q) return true;
-      return `${n.title} ${n.username ?? ''} ${n.accountNumber ?? ''} ${n.routingInfo ?? ''} ${n.recoveryInfo ?? ''} ${n.url ?? ''} ${n.details ?? ''}`
+      const mediaNames = (mediaByNoteId[n.id] ?? []).map((m) => m.name).join(' ');
+      return `${n.title} ${n.username ?? ''} ${n.accountNumber ?? ''} ${n.routingInfo ?? ''} ${n.recoveryInfo ?? ''} ${n.url ?? ''} ${n.details ?? ''} ${mediaNames}`
         .toLowerCase()
         .includes(q);
     });
-  }, [notes, search, filterCat]);
+  }, [notes, search, filterCat, mediaByNoteId]);
 
-  const categoryOrder: NoteCategory[] = ['password', 'bank', 'email', 'link', 'note'];
+  const categoryOrder: NoteCategory[] = ['password', 'bank', 'email', 'link', 'note', 'media'];
 
   const categoryMeta: Record<
     NoteCategory,
@@ -530,6 +821,7 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
     email: { labelBn: 'ইমেইল', labelEn: 'Email', icon: Mail },
     link: { labelBn: 'লিংক', labelEn: 'Link', icon: Link2 },
     note: { labelBn: 'নোট', labelEn: 'Note', icon: FileText },
+    media: { labelBn: 'ফটো/ভিডিও', labelEn: 'Media', icon: ImagePlus },
   };
 
   const inputClass =
@@ -1008,15 +1300,15 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
 
           {showForm && (
             <form
-              onSubmit={handleSaveNote}
+              onSubmit={(e) => void handleSaveNote(e)}
               className="space-y-3 rounded-xl border border-emerald-200/70 bg-neutral-50 p-4 dark:border-emerald-900/60 dark:bg-[#0D1612]"
             >
-              {/* 5-Type Picker */}
+              {/* 6-Type Picker */}
               <div>
                 <p className="mb-1.5 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
                   {isBn ? 'কী ধরনের তথ্য রাখবেন?' : 'What are you saving?'}
                 </p>
-                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
                   {categoryOrder.map((cat) => {
                     const meta = categoryMeta[cat];
                     const CatIcon = meta.icon;
@@ -1375,12 +1667,179 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
                 </div>
               )}
 
+              {/* PHOTO / VIDEO FORM */}
+              {noteCategory === 'media' && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'শিরোনাম *' : 'Title *'}
+                    </label>
+                    <input
+                      type="text"
+                      value={noteTitle}
+                      onChange={(e) => setNoteTitle(e.target.value)}
+                      placeholder={
+                        isBn
+                          ? 'যেমন: পাসপোর্ট কপি, কার্ডের ছবি, গোপন ভিডিও'
+                          : 'e.g. Passport copy, Card photo, Private video'
+                      }
+                      className={inputClass}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+                      {isBn ? 'বিবরণ (ঐচ্ছিক)' : 'Description (Optional)'}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={noteDetails}
+                      onChange={(e) => setNoteDetails(e.target.value)}
+                      placeholder={isBn ? 'ছবি বা ভিডিও সম্পর্কে ছোট নোট...' : 'Optional short note...'}
+                      className="w-full rounded-xl border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15 dark:border-neutral-700 dark:bg-[#121D18] dark:text-neutral-100"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* PRIVATE PHOTO / VIDEO ATTACHMENT PICKER (dedicated for media, optional for other note types) */}
+              <div className="rounded-xl border border-dashed border-emerald-300/80 bg-white p-3 dark:border-emerald-800/70 dark:bg-[#121D18]">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*,video/*"
+                  multiple
+                  onChange={handlePickMediaFiles}
+                  className="hidden"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ImagePlus className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                    <span className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-200">
+                      {noteCategory === 'media'
+                        ? isBn
+                          ? 'ফটো বা ভিডিও নির্বাচন করুন *'
+                          : 'Select Photos or Videos *'
+                        : isBn
+                          ? 'ফটো / ভিডিও সংযুক্ত করুন (ঐচ্ছিক)'
+                          : 'Attach Photo / Video (Optional)'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex min-h-[34px] items-center gap-1.5 rounded-lg border border-emerald-600/40 bg-emerald-50 px-3 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700/60 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{isBn ? 'ফাইল যোগ করুন' : 'Add Files'}</span>
+                  </button>
+                </div>
+
+                {/* Existing attachments while editing */}
+                {editingNoteId && (mediaByNoteId[editingNoteId] ?? []).length > 0 && (
+                  <div className="mt-2.5 grid grid-cols-3 gap-2 sm:grid-cols-4">
+                    {(mediaByNoteId[editingNoteId] ?? []).map((rec) => {
+                      const markedRemove = removeMediaIds.includes(rec.id);
+                      const url = mediaUrls[rec.id];
+                      return (
+                        <div
+                          key={rec.id}
+                          className={`relative overflow-hidden rounded-lg border ${
+                            markedRemove
+                              ? 'border-rose-400 opacity-45'
+                              : 'border-neutral-200 dark:border-neutral-700'
+                          }`}
+                        >
+                          <div className="aspect-square bg-neutral-100 dark:bg-neutral-900">
+                            {url && rec.kind === 'image' ? (
+                              <img src={url} alt={rec.name} className="h-full w-full object-cover" />
+                            ) : url ? (
+                              <div className="relative h-full w-full">
+                                <video src={url} muted playsInline preload="metadata" className="h-full w-full object-cover" />
+                                <Video className="absolute bottom-1 left-1 h-3.5 w-3.5 text-white drop-shadow" />
+                              </div>
+                            ) : null}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleRemoveExistingMedia(rec.id)}
+                            aria-label="Toggle remove media"
+                            className={`absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full text-white shadow ${
+                              markedRemove ? 'bg-emerald-600' : 'bg-rose-600/90'
+                            }`}
+                          >
+                            {markedRemove ? <RotateCcw className="h-3 w-3" /> : <X className="h-3 w-3" />}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Newly picked pending files */}
+                {pendingFiles.length > 0 && (
+                  <div className="mt-2.5 grid grid-cols-3 gap-2 sm:grid-cols-4">
+                    {pendingFiles.map((item) => (
+                      <div
+                        key={item.tempId}
+                        className="relative overflow-hidden rounded-lg border border-emerald-400/70 dark:border-emerald-700"
+                      >
+                        <div className="aspect-square bg-neutral-100 dark:bg-neutral-900">
+                          {item.kind === 'image' ? (
+                            <img src={item.previewUrl} alt={item.file.name} className="h-full w-full object-cover" />
+                          ) : (
+                            <div className="relative h-full w-full">
+                              <video
+                                src={item.previewUrl}
+                                muted
+                                playsInline
+                                preload="metadata"
+                                className="h-full w-full object-cover"
+                              />
+                              <span className="absolute bottom-1 left-1 flex items-center gap-0.5 rounded bg-black/65 px-1.5 py-0.5 text-[9px] font-medium text-white">
+                                <Video className="h-2.5 w-2.5" />
+                                {formatFileSize(item.file.size)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePendingFile(item.tempId)}
+                          aria-label="Remove file"
+                          className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white hover:bg-rose-600"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <p className="mt-2 text-[10px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                  {isBn
+                    ? 'ফাইলগুলো অ্যাপের ভেতরে এই ডিভাইসে গোপনে জমা থাকবে (গ্যালারিতে দেখাবে না)। নিরাপত্তার কারণে ফোন/ব্রাউজার গ্যালারি থেকে মূল ফাইল অটো-ডিলিট করতে দেয় না—ইমপোর্ট করার পর গ্যালারি থেকে নিজে মুছে দিন।'
+                    : 'Stored privately inside this app on this device (hidden from gallery). Due to device/browser security, delete the original from your gallery after importing.'}
+                </p>
+              </div>
+
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="submit"
-                  className="min-h-[38px] rounded-xl bg-emerald-700 px-5 text-xs font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600"
+                  disabled={mediaBusy}
+                  className="min-h-[38px] rounded-xl bg-emerald-700 px-5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 dark:bg-emerald-600"
                 >
-                  {editingNoteId ? (isBn ? 'আপডেট' : 'Update') : isBn ? 'সেভ করুন' : 'Save Note'}
+                  {mediaBusy
+                    ? isBn
+                      ? 'সেভ হচ্ছে...'
+                      : 'Saving...'
+                    : editingNoteId
+                      ? isBn
+                        ? 'আপডেট'
+                        : 'Update'
+                      : isBn
+                        ? 'সেভ করুন'
+                        : 'Save Note'}
                 </button>
                 <button
                   type="button"
@@ -1684,6 +2143,52 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
                           </button>
                         </div>
                       )}
+
+                      {(mediaByNoteId[note.id] ?? []).length > 0 && (
+                        <div className="grid grid-cols-3 gap-1.5 pt-1 sm:grid-cols-4">
+                          {(mediaByNoteId[note.id] ?? []).map((rec) => {
+                            const url = mediaUrls[rec.id];
+                            if (!url) return null;
+                            return (
+                              <button
+                                key={rec.id}
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteMediaId(null);
+                                  setViewerMediaId(rec.id);
+                                }}
+                                className="group relative aspect-square overflow-hidden rounded-lg border border-neutral-200 bg-neutral-100 focus:outline-none focus:ring-2 focus:ring-emerald-600 dark:border-neutral-700 dark:bg-neutral-900"
+                              >
+                                {rec.kind === 'image' ? (
+                                  <img
+                                    src={url}
+                                    alt={rec.name}
+                                    className="h-full w-full object-cover transition-transform group-hover:scale-105"
+                                  />
+                                ) : (
+                                  <>
+                                    <video
+                                      src={url}
+                                      muted
+                                      playsInline
+                                      preload="metadata"
+                                      className="h-full w-full object-cover"
+                                    />
+                                    <div className="absolute inset-0 flex items-center justify-center bg-black/30">
+                                      <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/65 text-white">
+                                        <Play className="ml-0.5 h-4 w-4 fill-current" />
+                                      </span>
+                                    </div>
+                                    <span className="absolute bottom-1 left-1 rounded bg-black/65 px-1.5 py-0.5 text-[9px] font-medium text-white">
+                                      {formatFileSize(rec.size)}
+                                    </span>
+                                  </>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -1692,6 +2197,105 @@ export const SecureNotesSection: React.FC<SecureNotesSectionProps> = ({
           )}
         </div>
       )}
+
+      {/* FULL-SCREEN PRIVATE MEDIA VIEWER */}
+      {vaultView === 'unlocked' &&
+        viewerRecord &&
+        mediaUrls[viewerRecord.id] &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex flex-col bg-black/95 text-white"
+            role="dialog"
+            aria-modal="true"
+            aria-label={viewerRecord.name}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-semibold">{viewerRecord.name}</p>
+                <p className="text-[11px] text-white/60">
+                  {viewerRecord.kind === 'video'
+                    ? isBn
+                      ? 'ভিডিও'
+                      : 'Video'
+                    : isBn
+                      ? 'ফটো'
+                      : 'Photo'}{' '}
+                  · {formatFileSize(viewerRecord.size)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setViewerMediaId(null);
+                  setConfirmDeleteMediaId(null);
+                }}
+                aria-label="Close"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-1 items-center justify-center overflow-auto p-4">
+              {viewerRecord.kind === 'image' ? (
+                <img
+                  src={mediaUrls[viewerRecord.id]}
+                  alt={viewerRecord.name}
+                  className="max-h-full max-w-full rounded-lg object-contain"
+                />
+              ) : (
+                <video
+                  src={mediaUrls[viewerRecord.id]}
+                  controls
+                  playsInline
+                  autoPlay
+                  className="max-h-full max-w-full rounded-lg"
+                />
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-2 border-t border-white/10 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => void handleExportMedia(viewerRecord)}
+                className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700"
+              >
+                <Download className="h-4 w-4" />
+                <span>{isBn ? 'ফোনে সেভ করুন' : 'Save to Device'}</span>
+              </button>
+
+              {confirmDeleteMediaId === viewerRecord.id ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteSingleMedia(viewerRecord.id)}
+                    className="min-h-[40px] rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-700"
+                  >
+                    {isBn ? 'হ্যাঁ, মুছুন' : 'Confirm Delete'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteMediaId(null)}
+                    className="min-h-[40px] rounded-xl bg-white/10 px-3 text-xs font-medium text-white"
+                  >
+                    {isBn ? 'না' : 'Cancel'}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteMediaId(viewerRecord.id)}
+                  className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white/10 px-4 text-xs font-semibold text-rose-300 hover:bg-rose-600/30"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  <span>{isBn ? 'মুছুন' : 'Delete'}</span>
+                </button>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </section>
   );
 };

@@ -145,7 +145,7 @@ export interface Investment {
 export interface SecureNote {
   id: string;
   title: string;
-  category: 'password' | 'bank' | 'email' | 'link' | 'note';
+  category: 'password' | 'bank' | 'email' | 'link' | 'note' | 'media';
   username?: string;
   secret?: string;
   url?: string;
