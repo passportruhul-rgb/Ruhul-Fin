@@ -256,15 +256,44 @@ export default function App() {
   const canOperate = storageMode === 'offline' || Boolean(user);
   const t = translations[db.settings.language];
 
+  const effectiveAccountOrderIds =
+    db.settings.accountOrderIds && db.settings.accountOrderIds.length > 0
+      ? db.settings.accountOrderIds
+      : accountOrderIds;
+
+  const effectiveCategoryOrderIds =
+    db.settings.categoryOrderIds && db.settings.categoryOrderIds.length > 0
+      ? db.settings.categoryOrderIds
+      : categoryOrderIds;
+
   const orderedAccounts = useMemo(
-    () => applyOrderByIds(db.accounts, accountOrderIds),
-    [db.accounts, accountOrderIds]
+    () => applyOrderByIds(db.accounts, effectiveAccountOrderIds),
+    [db.accounts, effectiveAccountOrderIds]
   );
 
   const orderedCategories = useMemo(
-    () => applyOrderByIds(db.categories, categoryOrderIds),
-    [db.categories, categoryOrderIds]
+    () => applyOrderByIds(db.categories, effectiveCategoryOrderIds),
+    [db.categories, effectiveCategoryOrderIds]
   );
+
+  const handleReorderAccounts = (nextIds: string[]) => {
+    setAccountOrderIdsState(nextIds);
+    setAccountOrderIds(nextIds);
+    handleUpdateSettings({ accountOrderIds: nextIds });
+  };
+
+  const handleReorderCategories = (nextVisibleIds: string[], type: 'income' | 'expense') => {
+    const otherIds = orderedCategories
+      .filter((c) => !(c.type === type && !isRemittanceCategoryName(c.name)))
+      .map((c) => c.id);
+    const nextAllIds =
+      type === 'expense'
+        ? [...nextVisibleIds, ...otherIds]
+        : [...otherIds, ...nextVisibleIds];
+    setCategoryOrderIdsState(nextAllIds);
+    setCategoryOrderIds(nextAllIds);
+    handleUpdateSettings({ categoryOrderIds: nextAllIds });
+  };
 
   const handleMoveAccount = (accountId: string, direction: 'up' | 'down') => {
     const ids = orderedAccounts.map((a) => a.id);
@@ -274,8 +303,7 @@ export default function App() {
     if (swapIdx < 0 || swapIdx >= ids.length) return;
     const next = [...ids];
     [next[idx], next[swapIdx]] = [next[swapIdx], next[idx]];
-    setAccountOrderIdsState(next);
-    setAccountOrderIds(next);
+    handleReorderAccounts(next);
   };
 
   const handleMoveCategory = (
@@ -292,15 +320,7 @@ export default function App() {
     if (swapIdx < 0 || swapIdx >= visibleTypeIds.length) return;
     const nextVisibleIds = [...visibleTypeIds];
     [nextVisibleIds[idx], nextVisibleIds[swapIdx]] = [nextVisibleIds[swapIdx], nextVisibleIds[idx]];
-    const otherIds = orderedCategories
-      .filter((c) => !(c.type === type && !isRemittanceCategoryName(c.name)))
-      .map((c) => c.id);
-    const nextAllIds =
-      type === 'expense'
-        ? [...nextVisibleIds, ...otherIds]
-        : [...otherIds, ...nextVisibleIds];
-    setCategoryOrderIdsState(nextAllIds);
-    setCategoryOrderIds(nextAllIds);
+    handleReorderCategories(nextVisibleIds, type);
   };
 
   useEffect(() => {
@@ -341,6 +361,14 @@ export default function App() {
         }
       }
       if (storageModeRef.current === 'cloud') {
+        if (remoteDb.settings.accountOrderIds?.length) {
+          setAccountOrderIdsState(remoteDb.settings.accountOrderIds);
+          setAccountOrderIds(remoteDb.settings.accountOrderIds);
+        }
+        if (remoteDb.settings.categoryOrderIds?.length) {
+          setCategoryOrderIdsState(remoteDb.settings.categoryOrderIds);
+          setCategoryOrderIds(remoteDb.settings.categoryOrderIds);
+        }
         setDb(remoteDb);
       }
     } catch (err) {
@@ -1884,6 +1912,14 @@ export default function App() {
       onConfirm: async () => {
         const previous = db;
         setDb(incoming);
+        if (incoming.settings.accountOrderIds?.length) {
+          setAccountOrderIdsState(incoming.settings.accountOrderIds);
+          setAccountOrderIds(incoming.settings.accountOrderIds);
+        }
+        if (incoming.settings.categoryOrderIds?.length) {
+          setCategoryOrderIdsState(incoming.settings.categoryOrderIds);
+          setCategoryOrderIds(incoming.settings.categoryOrderIds);
+        }
         setPendingConfirm(null);
         if (storageMode === 'offline') {
           saveOfflineDatabase(incoming);
@@ -2395,6 +2431,8 @@ export default function App() {
                   onToggleHideCategory={handleToggleHideCategory}
                   onMoveAccount={handleMoveAccount}
                   onMoveCategory={handleMoveCategory}
+                  onReorderAccounts={handleReorderAccounts}
+                  onReorderCategories={handleReorderCategories}
                   onExportJson={handleExportJson}
                   onShareLastBackup={handleShareLastBackup}
                   canShareLastBackup={Boolean(lastBackupExport)}

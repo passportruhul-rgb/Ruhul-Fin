@@ -142,6 +142,17 @@ export interface Investment {
   updatedAt: string;
 }
 
+export interface SecureNote {
+  id: string;
+  title: string;
+  category: 'password' | 'bank' | 'link' | 'note';
+  username?: string;
+  secret?: string;
+  url?: string;
+  details?: string;
+  updatedAt: string;
+}
+
 export interface AppSettings {
   language: Language;
   theme: ThemeMode;
@@ -154,6 +165,12 @@ export interface AppSettings {
   editLockEnabled?: boolean; // true = records older than 2 days cannot be edited/deleted
   editLockPinHash?: string; // SHA-256 salted hash of edit-lock PIN/password
   editLockPinSalt?: string; // Random hex salt for edit-lock PIN hash
+  accountOrderIds?: string[]; // Persisted drag-and-drop order of accounts
+  categoryOrderIds?: string[]; // Persisted drag-and-drop order of categories
+  notesLockPinHash?: string; // SHA-256 salted hash of Secure Notes vault password
+  notesLockPinSalt?: string; // Random hex salt for Secure Notes vault password
+  notesRecoveryEmail?: string; // Optional recovery email shown for password reset
+  secureNotes?: SecureNote[]; // Protected Notes vault entries
 }
 
 export interface FinanceDatabase {

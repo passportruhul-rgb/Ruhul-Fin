@@ -481,6 +481,35 @@ function hydrateDatabase(parsed: Partial<FinanceDatabase>): FinanceDatabase {
         parsed.settings.editLockPinSalt.length > 0
           ? parsed.settings.editLockPinSalt
           : undefined,
+      accountOrderIds: Array.isArray(parsed.settings?.accountOrderIds)
+        ? parsed.settings.accountOrderIds.filter((id): id is string => typeof id === 'string').slice(0, 100)
+        : undefined,
+      categoryOrderIds: Array.isArray(parsed.settings?.categoryOrderIds)
+        ? parsed.settings.categoryOrderIds.filter((id): id is string => typeof id === 'string').slice(0, 200)
+        : undefined,
+      notesLockPinHash:
+        typeof parsed.settings?.notesLockPinHash === 'string' &&
+        parsed.settings.notesLockPinHash.length > 0
+          ? parsed.settings.notesLockPinHash
+          : undefined,
+      notesLockPinSalt:
+        typeof parsed.settings?.notesLockPinSalt === 'string' &&
+        parsed.settings.notesLockPinSalt.length > 0
+          ? parsed.settings.notesLockPinSalt
+          : undefined,
+      notesRecoveryEmail:
+        typeof parsed.settings?.notesRecoveryEmail === 'string' &&
+        parsed.settings.notesRecoveryEmail.trim().length > 0
+          ? parsed.settings.notesRecoveryEmail.trim().slice(0, 160)
+          : undefined,
+      secureNotes: Array.isArray(parsed.settings?.secureNotes)
+        ? parsed.settings.secureNotes
+            .filter(
+              (n): n is NonNullable<typeof parsed.settings>['secureNotes'] extends Array<infer T> | undefined ? T : never =>
+                Boolean(n && typeof n === 'object' && typeof n.id === 'string' && typeof n.title === 'string')
+            )
+            .slice(0, 100)
+        : undefined,
     },
   };
 }
@@ -762,6 +791,35 @@ export function parseAndValidateBackup(jsonText: string): {
           parsed.settings.editLockPinSalt.length > 0
             ? parsed.settings.editLockPinSalt
             : undefined,
+        accountOrderIds: Array.isArray(parsed.settings?.accountOrderIds)
+          ? parsed.settings.accountOrderIds.filter((id): id is string => typeof id === 'string').slice(0, 100)
+          : undefined,
+        categoryOrderIds: Array.isArray(parsed.settings?.categoryOrderIds)
+          ? parsed.settings.categoryOrderIds.filter((id): id is string => typeof id === 'string').slice(0, 200)
+          : undefined,
+        notesLockPinHash:
+          typeof parsed.settings?.notesLockPinHash === 'string' &&
+          parsed.settings.notesLockPinHash.length > 0
+            ? parsed.settings.notesLockPinHash
+            : undefined,
+        notesLockPinSalt:
+          typeof parsed.settings?.notesLockPinSalt === 'string' &&
+          parsed.settings.notesLockPinSalt.length > 0
+            ? parsed.settings.notesLockPinSalt
+            : undefined,
+        notesRecoveryEmail:
+          typeof parsed.settings?.notesRecoveryEmail === 'string' &&
+          parsed.settings.notesRecoveryEmail.trim().length > 0
+            ? parsed.settings.notesRecoveryEmail.trim().slice(0, 160)
+            : undefined,
+        secureNotes: Array.isArray(parsed.settings?.secureNotes)
+          ? parsed.settings.secureNotes
+              .filter(
+                (n): n is NonNullable<typeof parsed.settings>['secureNotes'] extends Array<infer T> | undefined ? T : never =>
+                  Boolean(n && typeof n === 'object' && typeof n.id === 'string' && typeof n.title === 'string')
+              )
+              .slice(0, 100)
+          : undefined,
       },
     };
     return { valid: true, data: sanitized };

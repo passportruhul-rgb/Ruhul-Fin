@@ -154,6 +154,37 @@ export async function loadUserDatabase(
             typeof rawSettings.editLockPinSalt === 'string' && rawSettings.editLockPinSalt.length > 0
               ? rawSettings.editLockPinSalt
               : undefined,
+          accountOrderIds: Array.isArray(rawSettings.accountOrderIds)
+            ? rawSettings.accountOrderIds.filter((id: unknown): id is string => typeof id === 'string').slice(0, 100)
+            : undefined,
+          categoryOrderIds: Array.isArray(rawSettings.categoryOrderIds)
+            ? rawSettings.categoryOrderIds.filter((id: unknown): id is string => typeof id === 'string').slice(0, 200)
+            : undefined,
+          notesLockPinHash:
+            typeof rawSettings.notesLockPinHash === 'string' && rawSettings.notesLockPinHash.length > 0
+              ? rawSettings.notesLockPinHash
+              : undefined,
+          notesLockPinSalt:
+            typeof rawSettings.notesLockPinSalt === 'string' && rawSettings.notesLockPinSalt.length > 0
+              ? rawSettings.notesLockPinSalt
+              : undefined,
+          notesRecoveryEmail:
+            typeof rawSettings.notesRecoveryEmail === 'string' && rawSettings.notesRecoveryEmail.trim().length > 0
+              ? rawSettings.notesRecoveryEmail.trim().slice(0, 160)
+              : undefined,
+          secureNotes: Array.isArray(rawSettings.secureNotes)
+            ? rawSettings.secureNotes
+                .filter(
+                  (n: unknown): n is NonNullable<AppSettings['secureNotes']>[number] =>
+                    Boolean(
+                      n &&
+                        typeof n === 'object' &&
+                        typeof (n as { id?: unknown }).id === 'string' &&
+                        typeof (n as { title?: unknown }).title === 'string'
+                    )
+                )
+                .slice(0, 100)
+            : undefined,
         }
       : {
           language: 'en',
@@ -358,6 +389,35 @@ export async function saveSettingsToCloud(uid: string, settings: AppSettings): P
           typeof settings.editLockPinSalt === 'string' && settings.editLockPinSalt.length > 0
             ? settings.editLockPinSalt.slice(0, 64)
             : undefined,
+        accountOrderIds: settings.accountOrderIds?.filter((id) => typeof id === 'string').slice(0, 100),
+        categoryOrderIds: settings.categoryOrderIds?.filter((id) => typeof id === 'string').slice(0, 200),
+        notesLockPinHash:
+          typeof settings.notesLockPinHash === 'string' && settings.notesLockPinHash.length > 0
+            ? settings.notesLockPinHash.slice(0, 128)
+            : undefined,
+        notesLockPinSalt:
+          typeof settings.notesLockPinSalt === 'string' && settings.notesLockPinSalt.length > 0
+            ? settings.notesLockPinSalt.slice(0, 64)
+            : undefined,
+        notesRecoveryEmail:
+          typeof settings.notesRecoveryEmail === 'string' && settings.notesRecoveryEmail.trim().length > 0
+            ? settings.notesRecoveryEmail.trim().slice(0, 160)
+            : undefined,
+        secureNotes: settings.secureNotes?.slice(0, 100).map((n) =>
+          stripUndefined({
+            id: String(n.id).slice(0, 64),
+            title: String(n.title).trim().slice(0, 120),
+            category:
+              n.category === 'password' || n.category === 'bank' || n.category === 'link'
+                ? n.category
+                : 'note',
+            username: typeof n.username === 'string' ? n.username.slice(0, 200) : undefined,
+            secret: typeof n.secret === 'string' ? n.secret.slice(0, 300) : undefined,
+            url: typeof n.url === 'string' ? n.url.slice(0, 500) : undefined,
+            details: typeof n.details === 'string' ? n.details.slice(0, 1200) : undefined,
+            updatedAt: String(n.updatedAt || new Date().toISOString()).slice(0, 40),
+          })
+        ),
         updatedAt: serverTimestamp(),
       })
     );
@@ -590,6 +650,38 @@ export async function replaceUserDatabaseInCloud(
             nextDb.settings.editLockPinSalt.length > 0
               ? nextDb.settings.editLockPinSalt.slice(0, 64)
               : undefined,
+          accountOrderIds: nextDb.settings.accountOrderIds?.filter((id) => typeof id === 'string').slice(0, 100),
+          categoryOrderIds: nextDb.settings.categoryOrderIds?.filter((id) => typeof id === 'string').slice(0, 200),
+          notesLockPinHash:
+            typeof nextDb.settings.notesLockPinHash === 'string' &&
+            nextDb.settings.notesLockPinHash.length > 0
+              ? nextDb.settings.notesLockPinHash.slice(0, 128)
+              : undefined,
+          notesLockPinSalt:
+            typeof nextDb.settings.notesLockPinSalt === 'string' &&
+            nextDb.settings.notesLockPinSalt.length > 0
+              ? nextDb.settings.notesLockPinSalt.slice(0, 64)
+              : undefined,
+          notesRecoveryEmail:
+            typeof nextDb.settings.notesRecoveryEmail === 'string' &&
+            nextDb.settings.notesRecoveryEmail.trim().length > 0
+              ? nextDb.settings.notesRecoveryEmail.trim().slice(0, 160)
+              : undefined,
+          secureNotes: nextDb.settings.secureNotes?.slice(0, 100).map((n) =>
+            stripUndefined({
+              id: String(n.id).slice(0, 64),
+              title: String(n.title).trim().slice(0, 120),
+              category:
+                n.category === 'password' || n.category === 'bank' || n.category === 'link'
+                  ? n.category
+                  : 'note',
+              username: typeof n.username === 'string' ? n.username.slice(0, 200) : undefined,
+              secret: typeof n.secret === 'string' ? n.secret.slice(0, 300) : undefined,
+              url: typeof n.url === 'string' ? n.url.slice(0, 500) : undefined,
+              details: typeof n.details === 'string' ? n.details.slice(0, 1200) : undefined,
+              updatedAt: String(n.updatedAt || new Date().toISOString()).slice(0, 40),
+            })
+          ),
           updatedAt: serverTimestamp(),
         }),
       },

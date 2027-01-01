@@ -9,7 +9,9 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileText,
   Folder,
+  GripVertical,
   HardDrive,
   Info,
   KeyRound,
@@ -45,6 +47,7 @@ import {
   StorageMode,
 } from '../db/repository';
 import { PWAInstallButton } from './PWAInstallButton';
+import { SecureNotesSection } from './SecureNotesSection';
 import {
   Account,
   AccountType,
@@ -90,6 +93,8 @@ interface SettingsViewProps {
     type: 'income' | 'expense',
     direction: 'up' | 'down'
   ) => void;
+  onReorderAccounts?: (nextIds: string[]) => void;
+  onReorderCategories?: (nextVisibleIds: string[], type: 'income' | 'expense') => void;
   onExportJson: () => void | Promise<void>;
   onShareLastBackup?: () => void | Promise<void>;
   canShareLastBackup?: boolean;
@@ -133,6 +138,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onToggleHideCategory,
   onMoveAccount,
   onMoveCategory,
+  onReorderAccounts,
+  onReorderCategories,
   onExportJson,
   onShareLastBackup,
   canShareLastBackup = false,
@@ -184,6 +191,86 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
   const [reorderAccounts, setReorderAccounts] = useState(false);
   const [reorderCategories, setReorderCategories] = useState(false);
+  const [draggingAccId, setDraggingAccId] = useState<string | null>(null);
+  const [dragAccIds, setDragAccIds] = useState<string[] | null>(null);
+  const dragAccIdsRef = useRef<string[] | null>(null);
+  const [draggingCatId, setDraggingCatId] = useState<string | null>(null);
+  const [dragCatIds, setDragCatIds] = useState<string[] | null>(null);
+  const dragCatIdsRef = useRef<string[] | null>(null);
+
+  const moveArrayItem = (ids: string[], fromId: string, toId: string): string[] => {
+    if (fromId === toId) return ids;
+    const fromIdx = ids.indexOf(fromId);
+    const toIdx = ids.indexOf(toId);
+    if (fromIdx === -1 || toIdx === -1) return ids;
+    const next = [...ids];
+    const [item] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, item);
+    return next;
+  };
+
+  const handleAccountDragStart = (e: React.PointerEvent, id: string) => {
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    const initial = accounts.map((a) => a.id);
+    dragAccIdsRef.current = initial;
+    setDragAccIds(initial);
+    setDraggingAccId(id);
+  };
+
+  const handleAccountDragMove = (e: React.PointerEvent) => {
+    if (!draggingAccId || !dragAccIdsRef.current) return;
+    const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-drag-account-id]');
+    const targetId = hit?.getAttribute('data-drag-account-id');
+    if (targetId && targetId !== draggingAccId) {
+      const next = moveArrayItem(dragAccIdsRef.current, draggingAccId, targetId);
+      if (next !== dragAccIdsRef.current) {
+        dragAccIdsRef.current = next;
+        setDragAccIds(next);
+      }
+    }
+  };
+
+  const handleAccountDragEnd = () => {
+    const finalIds = dragAccIdsRef.current;
+    dragAccIdsRef.current = null;
+    setDraggingAccId(null);
+    setDragAccIds(null);
+    if (finalIds && onReorderAccounts) {
+      onReorderAccounts(finalIds);
+    }
+  };
+
+  const handleCategoryDragStart = (e: React.PointerEvent, id: string, visibleIds: string[]) => {
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragCatIdsRef.current = visibleIds;
+    setDragCatIds(visibleIds);
+    setDraggingCatId(id);
+  };
+
+  const handleCategoryDragMove = (e: React.PointerEvent) => {
+    if (!draggingCatId || !dragCatIdsRef.current) return;
+    const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-drag-category-id]');
+    const targetId = hit?.getAttribute('data-drag-category-id');
+    if (targetId && targetId !== draggingCatId) {
+      const next = moveArrayItem(dragCatIdsRef.current, draggingCatId, targetId);
+      if (next !== dragCatIdsRef.current) {
+        dragCatIdsRef.current = next;
+        setDragCatIds(next);
+      }
+    }
+  };
+
+  const handleCategoryDragEnd = (type: 'income' | 'expense') => {
+    const finalIds = dragCatIdsRef.current;
+    dragCatIdsRef.current = null;
+    setDraggingCatId(null);
+    setDragCatIds(null);
+    if (finalIds && onReorderCategories) {
+      onReorderCategories(finalIds, type);
+    }
+  };
 
   // Auto-hide Edit & Delete Lock help text on scroll or when leaving/closing the app
   useEffect(() => {
@@ -669,6 +756,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       icon: Info,
       label: isBn ? 'পরিচিতি' : 'About',
       hint: isBn ? 'অ্যাপ তথ্য' : 'App Info',
+    },
+    {
+      id: 'settings-group-notes',
+      icon: Lock,
+      label: isBn ? 'নোট' : 'Notes',
+      hint: `${(settings.secureNotes ?? []).length}`,
     },
   ];
 
@@ -1633,23 +1726,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {reorderAccounts && (
           <p className="mb-2 rounded-xl bg-emerald-50/70 px-3 py-2 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
             {isBn
-              ? 'উপরে/নিচে তীর বাটনে চেপে ব্যাংক ও ওয়ালেটের ক্রম ঠিক করুন। সাজানো শেষ হলে "শেষ" চাপুন।'
-              : 'Use the up/down arrows to arrange banks & wallets. Tap "Done" when finished.'}
+              ? 'বামপাশের হ্যান্ডেল ধরে উপরে/নিচে টেনে (Drag) ব্যাংক ও ওয়ালেট সাজান। সাজানো হলে "শেষ" চাপুন — অ্যাপ বন্ধ বা রিস্টোর করলেও এই ক্রম থাকবে।'
+              : 'Drag the handle to reorder banks & wallets. Tap "Done" when finished — order is saved permanently.'}
           </p>
         )}
 
         <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
-          {accounts.map((acc, idx) => {
+          {(dragAccIds
+            ? dragAccIds
+                .map((id) => accounts.find((a) => a.id === id))
+                .filter((a): a is Account => Boolean(a))
+            : accounts
+          ).map((acc, idx) => {
             const txCount = transactionCountByAccount[acc.id] ?? 0;
+            const isDragging = draggingAccId === acc.id;
             return (
-              <div key={acc.id} className="flex items-center justify-between gap-3 py-3">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                    {reorderAccounts ? `${idx + 1}. ${acc.name}` : acc.name}
-                  </p>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                    {acc.currency} · <span className="capitalize">{acc.type}</span> · {txCount} transactions
-                  </p>
+              <div
+                key={acc.id}
+                data-drag-account-id={acc.id}
+                className={`flex items-center justify-between gap-3 py-3 transition-colors ${
+                  isDragging
+                    ? 'relative z-10 rounded-xl bg-emerald-50/90 px-2 ring-2 ring-emerald-500/40 dark:bg-emerald-950/60'
+                    : ''
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {reorderAccounts && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => handleAccountDragStart(e, acc.id)}
+                      onPointerMove={handleAccountDragMove}
+                      onPointerUp={handleAccountDragEnd}
+                      onPointerCancel={handleAccountDragEnd}
+                      aria-label={isBn ? 'টেনে সাজান' : 'Drag to reorder'}
+                      className="flex h-9 w-9 shrink-0 cursor-grab touch-none items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-500 active:cursor-grabbing active:bg-emerald-100 active:text-emerald-700 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-400"
+                    >
+                      <GripVertical className="h-4 w-4" />
+                    </button>
+                  )}
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                      {reorderAccounts ? `${idx + 1}. ${acc.name}` : acc.name}
+                    </p>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                      {acc.currency} · <span className="capitalize">{acc.type}</span> · {txCount} transactions
+                    </p>
+                  </div>
                 </div>
                 <div className="flex items-center gap-1.5">
                   {reorderAccounts && onMoveAccount ? (
@@ -1659,18 +1781,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         disabled={idx === 0}
                         onClick={() => onMoveAccount(acc.id, 'up')}
                         aria-label={isBn ? 'উপরে নিন' : 'Move up'}
-                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-30 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200 dark:hover:bg-emerald-950/40"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-600 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-30 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-300"
                       >
-                        <ArrowUp className="h-4 w-4" />
+                        <ArrowUp className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
                         disabled={idx === accounts.length - 1}
                         onClick={() => onMoveAccount(acc.id, 'down')}
                         aria-label={isBn ? 'নিচে নিন' : 'Move down'}
-                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-30 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200 dark:hover:bg-emerald-950/40"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-600 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-30 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-300"
                       >
-                        <ArrowDown className="h-4 w-4" />
+                        <ArrowDown className="h-3.5 w-3.5" />
                       </button>
                     </>
                   ) : (
@@ -1902,22 +2024,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {reorderCategories && (
               <p className="mb-2 rounded-xl bg-emerald-50/70 px-3 py-2 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
                 {isBn
-                  ? `উপরে/নিচে তীর বাটনে চেপে ${catTab === 'expense' ? 'ব্যয়' : 'আয়'} ক্যাটাগরির ক্রম ঠিক করুন। সাজানো শেষ হলে "শেষ" চাপুন।`
-                  : `Use the up/down arrows to arrange ${catTab} categories. Tap "Done" when finished.`}
+                  ? `বামপাশের হ্যান্ডেল ধরে উপরে/নিচে টেনে (Drag) ${catTab === 'expense' ? 'ব্যয়' : 'আয়'} ক্যাটাগরি সাজান। সাজানো হলে "শেষ" চাপুন — অ্যাপ বন্ধ বা রিস্টোর করলেও এই ক্রম থাকবে।`
+                  : `Drag the handle to reorder ${catTab} categories. Tap "Done" when finished — order is saved permanently.`}
               </p>
             )}
 
             <div className={reorderCategories ? 'grid grid-cols-1' : 'grid grid-cols-1 gap-x-6 sm:grid-cols-2'}>
-              {activeCategories.map((cat, idx) => {
+              {(dragCatIds
+                ? dragCatIds
+                    .map((id) => activeCategories.find((c) => c.id === id))
+                    .filter((c): c is Category => Boolean(c))
+                : activeCategories
+              ).map((cat, idx, list) => {
                 const isHidden = hiddenCategoryIds.includes(cat.id);
+                const isDragging = draggingCatId === cat.id;
+                const currentVisibleIds = list.map((c) => c.id);
                 return (
                   <div
                     key={cat.id}
-                    className={`flex items-center justify-between gap-2 border-b border-neutral-100 py-2.5 text-sm dark:border-neutral-800 ${
+                    data-drag-category-id={cat.id}
+                    className={`flex items-center justify-between gap-2 border-b border-neutral-100 py-2.5 text-sm transition-colors dark:border-neutral-800 ${
                       isHidden ? 'opacity-65' : ''
+                    } ${
+                      isDragging
+                        ? 'relative z-10 rounded-xl bg-emerald-50/90 px-2 ring-2 ring-emerald-500/40 dark:bg-emerald-950/60'
+                        : ''
                     }`}
                   >
-                    <div className="flex min-w-0 items-center gap-1.5">
+                    <div className="flex min-w-0 items-center gap-2">
+                      {reorderCategories && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) =>
+                            handleCategoryDragStart(e, cat.id, currentVisibleIds)
+                          }
+                          onPointerMove={handleCategoryDragMove}
+                          onPointerUp={() => handleCategoryDragEnd(catTab)}
+                          onPointerCancel={() => handleCategoryDragEnd(catTab)}
+                          aria-label={isBn ? 'টেনে সাজান' : 'Drag to reorder'}
+                          className="flex h-8 w-8 shrink-0 cursor-grab touch-none items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-500 active:cursor-grabbing active:bg-emerald-100 active:text-emerald-700 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-400"
+                        >
+                          <GripVertical className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       <span
                         className={`truncate ${
                           isHidden
@@ -1941,7 +2090,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             disabled={idx === 0}
                             onClick={() => onMoveCategory(cat.id, catTab, 'up')}
                             aria-label={isBn ? 'উপরে নিন' : 'Move up'}
-                            className="flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-30 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200 dark:hover:bg-emerald-950/40"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-600 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-30 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-300"
                           >
                             <ArrowUp className="h-3.5 w-3.5" />
                           </button>
@@ -1950,7 +2099,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             disabled={idx === activeCategories.length - 1}
                             onClick={() => onMoveCategory(cat.id, catTab, 'down')}
                             aria-label={isBn ? 'নিচে নিন' : 'Move down'}
-                            className="flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-700 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-30 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-200 dark:hover:bg-emerald-950/40"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-600 hover:bg-emerald-50 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-30 dark:border-neutral-700 dark:bg-[#0D1612] dark:text-neutral-300"
                           >
                             <ArrowDown className="h-3.5 w-3.5" />
                           </button>
@@ -2507,6 +2656,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Group 09: Private Notes Vault (at the very bottom of Settings) */}
+      {renderGroupHeader(
+        'settings-group-notes',
+        '09',
+        FileText,
+        isBn ? 'নোট (গোপন ভল্ট)' : 'Notes (Private Vault)',
+        isBn
+          ? 'পাসওয়ার্ড, ইউজারনেম, ব্যাংক তথ্য ও লিংক নিরাপদে সংরক্ষণ করুন'
+          : 'Securely store passwords, usernames, bank details, and links'
+      )}
+      <SecureNotesSection
+        settings={settings}
+        isBn={isBn}
+        userEmail={userEmail}
+        onUpdateSettings={onUpdateSettings}
+        onSendPasswordReset={onSendPasswordReset}
+        onVerifyAccountPassword={onVerifyAccountPassword}
+      />
 
       {/* Edit & Delete Lock PIN Modal (portaled to body for reliable viewport centering) */}
       {pinModalMode &&
