@@ -538,19 +538,19 @@ export function loadDatabase(): FinanceDatabase {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      const seed = createSeedDatabase();
-      saveDatabase(seed);
-      return seed;
+      const empty = createEmptyDatabase();
+      saveDatabase(empty);
+      return empty;
     }
     const parsed = JSON.parse(raw) as Partial<FinanceDatabase>;
     if (!isValidDatabaseShape(parsed)) {
-      const seed = createSeedDatabase();
-      saveDatabase(seed);
-      return seed;
+      const empty = createEmptyDatabase();
+      saveDatabase(empty);
+      return empty;
     }
     return hydrateDatabase(parsed);
   } catch {
-    return createSeedDatabase();
+    return createEmptyDatabase();
   }
 }
 

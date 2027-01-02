@@ -19,7 +19,7 @@ function createDb(): Firestore {
     return initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -31,7 +31,7 @@ function createDb(): Firestore {
       return initializeFirestore(
         app,
         {
-          experimentalAutoDetectLongPolling: true,
+          experimentalForceLongPolling: true,
         },
         firebaseConfig.firestoreDatabaseId
       );
@@ -42,7 +42,7 @@ function createDb(): Firestore {
 }
 export const db = createDb();
 
-// Keep Firestore network paused while the browser itself reports offline
+// Keep Firestore network paused while offline and resume cleanly when online/active
 if (typeof window !== 'undefined' && typeof navigator !== 'undefined') {
   if (!navigator.onLine) {
     void disableNetwork(db).catch(() => {});
@@ -52,6 +52,11 @@ if (typeof window !== 'undefined' && typeof navigator !== 'undefined') {
   });
   window.addEventListener('online', () => {
     void enableNetwork(db).catch(() => {});
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && navigator.onLine) {
+      void enableNetwork(db).catch(() => {});
+    }
   });
 }
 export const auth = getAuth(app);

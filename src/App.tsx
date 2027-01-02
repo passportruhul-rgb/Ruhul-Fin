@@ -407,6 +407,11 @@ export default function App() {
 
       if (!nextUser) {
         setUserDisplayName('');
+        if (storageModeRef.current === 'cloud') {
+          clearCachedCloudDatabase();
+          cachedCloudRef.current = null;
+          setDb((prev) => createEmptyDatabase(prev.settings.theme));
+        }
         setCloudLoading(false);
         return;
       }
